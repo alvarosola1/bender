@@ -43,7 +43,7 @@ Subcomandos:
   all       create + deploy en un solo paso (equivalente a 'create' con deploy).
 
 Variables: BENDER_CTID (120), BENDER_HOSTNAME (bender), BENDER_STORAGE (local-lvm),
-BENDER_CORES (2), BENDER_MEMORY (2048), BENDER_SWAP (512), BENDER_DISK_GB (8),
+BENDER_CORES (2), BENDER_MEMORY (3072), BENDER_SWAP (512), BENDER_DISK_GB (8),
 BENDER_BRIDGE (vmbr0), BENDER_REPO_URL, BENDER_GIT_TOKEN (si el repo es privado).
 EOF
 }

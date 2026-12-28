@@ -4,7 +4,8 @@ COPY pyproject.toml README.md ./
 COPY app ./app
 RUN pip install --no-cache-dir setuptools wheel \
     && pip install --no-cache-dir --no-build-isolation --prefix=/install . \
-    && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright playwright install chromium || true
+    && mkdir -p /ms-playwright \
+    && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright /usr/local/bin/python -m playwright install chromium || true
 
 FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \

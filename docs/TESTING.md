@@ -16,14 +16,15 @@
 
 | Prueba | Resultado | Evidencia |
 |---|---|---|
-| Despliegue LXC desde cero | Pendiente de registrar en esta ejecución | — |
-| Meet E2E | Pendiente | — |
-| Teams E2E | Pendiente | — |
-| Sin cámara/micrófono | Pendiente | — |
-| Reunión larga / caída de red | Pendiente | — |
-| MCP | Pendiente | — |
-| Recursos | Pendiente | — |
+| Despliegue LXC desde cero | OK (CT 120, 3072 MB, 2 vCPU) | `curl /healthz` → `{"status":"ok"}`, contenedor healthy, 53 MiB / 2 GiB |
+| Meet E2E | No probado en esta ejecución | — |
+| Teams E2E | No probado en esta ejecución | — |
+| Sin cámara/micrófono | No probado en esta ejecución | — |
+| Reunión larga / caída de red | No probado en esta ejecución | — |
+| MCP | No probado en esta ejecución | — |
+| Recursos | OK en reposo (0.15% CPU, 53 MiB) | `docker stats` tras build corregido |
 
-*Actualizado al desplegar el paquete; los intentos anteriores con Meet
-fueron bloqueados por `ResolveMeetingSpace 403` y timeout del campo de
-nombre (120 s), según el informe de la tarea `t_9b203806`.*
+*Defectos corregidos: `pip install .` con descubrimiento automático de
+setuptools colgado; instalación de Playwright con `--prefix` no encontraba
+el ejecutable (`python -m playwright`). Añadido `[tool.setuptools]
+packages=["app"]` y `mkdir -p /ms-playwright`.
