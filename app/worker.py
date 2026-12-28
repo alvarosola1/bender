@@ -8,12 +8,16 @@ from pathlib import Path
 from . import db
 from .audio import ChunkRecorder
 from .config import get_settings
-from .providers import detect_provider
+from .providers import detect_provider, is_valid_meeting_url
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bender.worker")
 
+def _log(event: str, **fields) -> None:
+    log.info(json.dumps({"event": event, **fields}))
+
 _END_MARKERS = ("call ended", "you have left", "call has ended", "llamada finalizada", "has ended")
+_JOINED_MARKERS = ("leave call", "abandonar la llamada", "microphone", "micrófono", "camera", "cámara")
 
 
 async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0) -> bool:
@@ -32,47 +36,61 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0) -
     return False
 
 
-async def _join_meet(page, url: str, name: str) -> None:
-    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-    await asyncio.sleep(2)
+async def _is_joined(page) -> bool:
+    try:
+        text = (await page.content()).lower()
+    except Exception:
+        return False
+    return any(m in text for m in _JOINED_MARKERS)
+
+
+async def _click_join(page, labels) -> bool:
+    for label in labels:
+        try:
+            await page.get_by_role("button", name=label).click(timeout=3000)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+async def _fill_name(page, name: str) -> None:
     try:
         field = page.locator('input[aria-label*="name" i], input[placeholder*="name" i]').first
         if await field.count() > 0:
             await field.fill(name, timeout=5000)
     except Exception:
         pass
-    for label in ("Ask to join", "Join now"):
-        try:
-            await page.get_by_role("button", name=label).click(timeout=3000)
-            break
-        except Exception:
-            continue
-    await asyncio.sleep(2)
+
+
+async def _join(page, url: str, name: str, labels) -> None:
+    await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+    await asyncio.sleep(1)
+    await _fill_name(page, name)
+    for attempt in range(2):
+        _log("join_attempt", attempt=attempt)
+        if await _click_join(page, labels):
+            await asyncio.sleep(1)
+            if await _is_joined(page):
+                return
+        await asyncio.sleep(1)
+    raise RuntimeError("No se encontró el botón de entrada a la reunión")
+
+
+async def _join_meet(page, url: str, name: str) -> None:
+    await _join(page, url, name, ("Ask to join", "Join now"))
 
 
 async def _join_teams(page, url: str, name: str) -> None:
-    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-    await asyncio.sleep(2)
-    try:
-        field = page.locator('input[aria-label*="name" i], input[placeholder*="name" i]').first
-        if await field.count() > 0:
-            await field.fill(name, timeout=5000)
-    except Exception:
-        pass
-    for label in ("Join now", "Join meeting"):
-        try:
-            await page.get_by_role("button", name=label).click(timeout=3000)
-            break
-        except Exception:
-            continue
-    await asyncio.sleep(2)
+    await _join(page, url, name, ("Join now", "Join meeting"))
 
 
 async def join_and_record(meeting_id: int, url: str) -> Path:
     settings = get_settings()
-    provider = detect_provider(url)
-    if provider is None:
+    if not is_valid_meeting_url(url):
         raise ValueError(f"URL no reconocida: {url}")
+    provider = detect_provider(url)
+    _log("join_started", meeting_id=meeting_id, provider=provider)
     recorder = ChunkRecorder(meeting_id=meeting_id, data_dir=settings.data_dir, sink="bender_sink.monitor", chunk_seconds=60)
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
@@ -80,14 +98,16 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
         context = await browser.new_context(permissions=[], user_agent="Mozilla/5.0 (X11; Linux x86_64) BenderBot")
         page = await context.new_page()
         try:
+            _log("permissions", meeting_id=meeting_id, granted=[])
             recorder.start()
             db.update_meeting(settings.data_dir, meeting_id, status="processing", started_at=db.now_iso(settings.tz))
             if provider == "meet":
                 await _join_meet(page, url, settings.bot_display_name)
             else:
                 await _join_teams(page, url, settings.bot_display_name)
-            ended = await _wait_for_end(page, timeout_seconds=30)
-            log.info("meeting %s ended=%s", meeting_id, ended)
+            _log("joined", meeting_id=meeting_id, provider=provider)
+            ended = await _wait_for_end(page, timeout_seconds=120)
+            _log("meeting_end_wait", meeting_id=meeting_id, ended=ended)
         finally:
             try:
                 await browser.close()
@@ -107,8 +127,11 @@ async def _run(meeting_id: int, url: str) -> int:
         (jobs_dir / f"{meeting_id}.json").write_text(json.dumps({"meeting_id": meeting_id, "audio_path": str(final)}), encoding="utf-8")
         return 0
     except Exception as exc:
-        db.update_meeting(settings.data_dir, meeting_id, status="error", ended_at=db.now_iso(settings.tz), error_message=str(exc)[:500])
-        log.exception("meeting %s failed", meeting_id)
+        _log("error", meeting_id=meeting_id, error=str(exc)[:500])
+        try:
+            db.update_meeting(settings.data_dir, meeting_id, status="error", ended_at=db.now_iso(settings.tz), error_message=str(exc)[:500])
+        except Exception:
+            pass
         return 1
 
 

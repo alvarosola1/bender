@@ -25,6 +25,25 @@ def detect_provider(url: str) -> Provider | None:
 _MEET_CODE = re.compile(r"^([a-z]{3}-[a-z]{4}-[a-z]{3})$")
 
 
+def is_valid_meeting_url(url: str) -> bool:
+    """Exige un enlace concreto de reunión, no solo el dominio."""
+    if detect_provider(url) is None:
+        return False
+    try:
+        path = urlparse(url.strip()).path.strip("/")
+    except Exception:
+        return False
+    if not path:
+        return False
+    if detect_provider(url) == "meet":
+        return bool(_MEET_CODE.match(path.split("/")[0]))
+    parts = [p for p in path.split("/") if p]
+    if "meetup-join" in parts:
+        idx = parts.index("meetup-join")
+        return idx + 1 < len(parts) and bool(parts[idx + 1])
+    return len(parts) >= 2 and len(parts[-1]) >= 3
+
+
 def parse_meeting_metadata(url: str) -> dict:
     provider = detect_provider(url)
     if provider is None:
