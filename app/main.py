@@ -1,1 +1,1 @@
-See local version with /api/mcp-info added; unchanged otherwise except cleanup return.
+PLACEHOLDER_MAIN
