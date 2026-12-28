@@ -1,18 +1,231 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bender</title><link rel="stylesheet" href="/static/style.css"></head>
-<body><div class="container"><header><strong>Bender</strong><nav><a href="#" data-view="home">Nueva reunión</a><a href="#" data-view="history">Histórico</a><a href="#" data-view="settings">Configuración</a></nav><form method="post" action="/logout"><button class="ghost" type="submit">Salir</button></form></header>
-<main id="app"><p>Cargando…</p></main></div>
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bender</title>
+<meta name="description" content="Bender: bot que se une a reuniones, transcribe y resume.">
+<meta property="og:title" content="Bender">
+<meta property="og:image" content="/static/brand/og-image.png">
+<link rel="icon" href="/static/brand/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/static/brand/favicon-64.png">
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/style.css">
+<script>try{var t=localStorage.getItem('bender-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<a class="skip" href="#main">Saltar al contenido</a>
+<div class="layout">
+  <aside class="sidebar" aria-label="Navegación principal">
+    <a class="brand" href="#" data-nav="dashboard">
+      <img class="avatar" src="/api/avatar" alt="" data-avatar onerror="this.onerror=null;this.src='/static/brand/avatar-circle-256.png'">
+      <span class="brand-name">Bender</span>
+    </a>
+    <nav class="nav" aria-label="Secciones">
+      <a href="#" data-nav="dashboard" data-route="dashboard">🏠 <span>Panel</span></a>
+      <a href="#" data-nav="meetings" data-route="meetings">📋 <span>Reuniones</span></a>
+      <a href="#" data-nav="config" data-route="config">⚙️ <span>Configuración</span></a>
+      <a href="#" data-nav="logs" data-route="logs">📜 <span>Registros</span></a>
+    </nav>
+    <div class="sidebar-footer">
+      <button class="btn btn-ghost btn-sm" type="button" id="themeBtn">Cambiar tema</button>
+      <p class="caption">Bender v1</p>
+      <form method="post" action="/logout"><button class="btn btn-secondary btn-sm" type="submit">Salir</button></form>
+    </div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <span class="topbar-title" id="topbarTitle">Panel</span>
+      <div class="row">
+        <span id="healthBadge" class="badge badge-idle">Comprobando…</span>
+        <form method="post" action="/logout"><button class="btn btn-ghost btn-sm" type="submit">Salir</button></form>
+      </div>
+    </header>
+    <main class="content" id="main" tabindex="-1"></main>
+  </div>
+  <nav class="bottom-nav" aria-label="Navegación inferior">
+    <a href="#" data-nav="dashboard" data-route="dashboard">🏠<span>Panel</span></a>
+    <a href="#" data-nav="meetings" data-route="meetings">📋<span>Reuniones</span></a>
+    <a href="#" data-nav="config" data-route="config">⚙️<span>Config.</span></a>
+    <a href="#" data-nav="logs" data-route="logs">📜<span>Logs</span></a>
+  </nav>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
 <script>
-const $=s=>document.querySelector(s);
-async function api(p,o={}){const r=await fetch(p,{headers:{'Content-Type':'application/json'},...o});if(r.status===401){location.href='/login';throw new Error('sesion')}return r}
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+let currentRoute='dashboard';
+const TITLES={dashboard:'Panel',meetings:'Reuniones',meeting:'Reunión',config:'Configuración',logs:'Registros'};
+async function api(path,opts={}){const r=await fetch(path,{headers:{'Content-Type':'application/json'},...opts});if(r.status===401){location.href='/login';throw new Error('sesión');}return r;}
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function fmtDate(s){if(!s)return '—';try{return new Date(s).toLocaleString('es-ES')}catch{return s}}
 function fmtDur(s){if(s==null)return '—';const m=Math.floor(s/60),sec=s%60;return m>0?`${m} min ${sec} s`:`${sec} s`}
-function provLabel(p){return p==='meet'?'Google Meet':p==='teams'?'Microsoft Teams':p}
-async function loadAvatar(){const i=$('#avatar');if(i){try{const r=await fetch('/api/avatar');if(r.ok){const b=await r.blob();i.src=URL.createObjectURL(b)}}catch{}}}
-async function renderHome(){ $('#app').innerHTML=`<h1>Nueva reunión</h1><p class="muted">Pega el enlace y Bender entrará a grabar.</p><section class="card"><img id="avatar" alt="Avatar" width="96" height="96"><form id="jobForm"><label>Enlace</label><input id="url" type="url" required placeholder="https://meet.google.com/abc-defg-hij"><p id="joinError" role="status" style="display:none;color:red"></p><button class="primary" id="joinBtn" type="submit">Unirse a la reunión</button></form></section>`; loadAvatar(); $('#jobForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('#joinBtn'),err=$('#joinError'),v=$('#url').value.trim();err.style.display='none';err.textContent='';btn.disabled=true;btn.textContent='Uniendo…';try{const r=await api('/api/jobs',{method:'POST',body:JSON.stringify({url:v})});const d=await r.json().catch(()=>({}));if(!r.ok){err.textContent=d.message||'El enlace no es válido. Revisa que sea un enlace completo de Google Meet o Microsoft Teams.';err.style.display='block';return}err.textContent=`Reunión recibida (id ${d.id}). Bender intentará unirse.`;err.style.color='green';err.style.display='block'}catch{err.textContent='No se pudo contactar con el servidor. Revisa tu conexión e inténtalo de nuevo.';err.style.display='block'}finally{btn.disabled=false;btn.textContent='Unirse a la reunión'}}); }
-async function renderHistory(){ $('#app').innerHTML='<h1>Histórico</h1><p class="muted">Usa Configuración para ver el MCP.</p>'; }
-async function renderMcp(){ try{const r=await api('/api/mcp-info'); const info=await r.json(); const snippet=JSON.stringify({mcpServers:{bender:{command:'bender-mcp',args:[],env:{DATA_DIR:info.env.DATA_DIR,MCP_SERVER_TRANSPORT:'stdio'}}}},null,2); const el=document.getElementById('mcpSection'); if(el) el.innerHTML=`<h2>MCP</h2><p>Transporte: ${esc(info.transport)} · Puerto: ${info.port}</p><pre>${esc(snippet)}</pre>`; }catch(e){ const el=document.getElementById('mcpSection'); if(el) el.innerHTML='<h2>MCP</h2><p>No se pudo cargar.</p>'; } }
-async function renderSettings(){ $('#app').innerHTML='<h1>Configuración</h1><section class="card"><div id="mcpSection"></div></section>'; renderMcp(); }
-document.querySelectorAll('[data-view]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault(); const v=a.dataset.view; if(v==='home')renderHome(); if(v==='history')renderHistory(); if(v==='settings')renderSettings();}));
-renderHome();
-</script></body></html>
+function provLabel(p){return p==='meet'?'Google Meet':p==='teams'?'Microsoft Teams':p||'—'}
+function badgeFor(status){
+  const map={done:['badge-ok','Completada'],error:['badge-error','Error'],pending:['badge-warning','Pendiente'],processing:['badge-warning','Procesando']};
+  const [cls,label]=map[status]||['badge-idle',status||'Desconocido'];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+function toast(msg,ok=true){const el=document.createElement('div');el.className='toast'+(ok?'':' error');el.innerHTML=`<span class="dot" aria-hidden="true"></span><span>${esc(msg)}</span><button class="btn btn-ghost btn-sm" type="button" aria-label="Cerrar aviso">✕</button>`;el.querySelector('button').onclick=()=>el.remove();$('#toasts').appendChild(el);setTimeout(()=>el.remove(),4000);}
+function avatarHtml(cls){return `<img class="${cls} avatar" src="/api/avatar" alt="Avatar de Bender" data-avatar onerror="this.onerror=null;this.src='/static/brand/avatar-circle-256.png'">`}
+async function checkHealth(){try{const r=await fetch('/healthz');const ok=r.ok;const b=$('#healthBadge');b.className='badge '+(ok?'badge-ok':'badge-error');b.textContent=ok?'En línea':'Sin respuesta';}catch{$('#healthBadge').className='badge badge-error';$('#healthBadge').textContent='Sin respuesta';}}
+function setActive(){$$('[data-route]').forEach(a=>{const on=a.dataset.route===currentRoute||(currentRoute==='meeting'&&a.dataset.route==='meetings');a.classList.toggle('active',on);a.setAttribute('aria-current',on?'page':'false');});$('#topbarTitle').textContent=TITLES[currentRoute]||'Bender';}
+function navigate(route,arg){currentRoute=route;setActive();window.scrollTo(0,0);
+  if(route==='dashboard')renderDashboard(); else if(route==='meetings')renderMeetings(); else if(route==='config')renderConfig(); else if(route==='logs')renderLogs(); else if(route==='meeting')renderMeeting(arg); else renderDashboard();}
+document.addEventListener('click',e=>{const a=e.target.closest('[data-nav]');if(a){e.preventDefault();navigate(a.dataset.nav);}const l=e.target.closest('[data-goto-meeting]');if(l){e.preventDefault();navigate('meeting',parseInt(l.dataset.gotoMeeting,10));}});
+$('#themeBtn')?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;try{localStorage.setItem('bender-theme',next)}catch(e){}toast('Tema cambiado a '+(next==='light'?'claro':'oscuro'));});
+function showLoading(title){$('#main').innerHTML=`<h1>${esc(title)}</h1><div class="skeleton" style="height:8rem"></div><p class="muted">Cargando…</p>`;}
+function showError(title,msg,retryRoute){$('#main').innerHTML=`<h1>${esc(title)}</h1><div class="card"><p class="error" role="alert">${esc(msg)}</p><button class="btn btn-primary" type="button" onclick="navigate('${retryRoute||'dashboard'}')">Reintentar</button></div>`;}
+function isValidJoinUrl(v){return /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{4}$/i.test(v)||/^https:\/\/teams\.microsoft\.com\//i.test(v)&&!v.endsWith('teams.microsoft.com/');}
+async function renderDashboard(){
+  showLoading('Panel');
+  let healthOk=false; try{const r=await fetch('/healthz');healthOk=r.ok;}catch(e){}
+  let meetings=[]; try{const r=await api('/api/meetings'); if(r.ok)meetings=(await r.json()).meetings||[];}catch(e){}
+  const active=meetings.filter(m=>m.status==='pending'||m.status==='processing').length;
+  $('#main').innerHTML=`
+  <h1>Panel</h1><p class="muted">Estado de Bender y acceso rápido para unirlo a una reunión.</p>
+  <div class="grid">
+    <section class="card"><h2>Estado</h2>${healthOk?'<span class="badge badge-ok">En línea</span>':'<span class="badge badge-error">Sin respuesta</span>'}<p class="small muted">La API responde correctamente.</p></section>
+    <section class="card"><h2>Reuniones activas</h2><p style="font-size:var(--text-h2);font-weight:700;margin:0">${active}</p><p class="small muted">Pendientes o en proceso.</p></section>
+    <section class="card"><h2>Total</h2><p style="font-size:var(--text-h2);font-weight:700;margin:0">${meetings.length}</p><p class="small muted">Reuniones registradas.</p></section>
+  </div>
+  <section class="card" id="joinCard"><h2>Unirse a una reunión</h2><p class="muted">Pega el enlace completo de Google Meet o Microsoft Teams.</p>
+    <form id="joinForm"><div class="field"><label for="joinUrl">Enlace de la reunión</label>
+    <div class="input-row"><input id="joinUrl" name="url" type="url" required placeholder="https://meet.google.com/abc-defg-hij" autocomplete="off"><button class="btn btn-primary" id="joinBtn" type="submit">Unirse a la reunión</button></div>
+    <p class="help">Solo se admiten enlaces con código de reunión.</p></div>
+    <p id="joinMsg" role="status" hidden></p></form>
+    <div id="joinSuccess" hidden><p>Reunión recibida. Bender intentará unirse.</p><a class="btn btn-secondary" href="#" data-nav="meetings">Ver reuniones</a></div>
+  </section>
+  <section class="card"><h2>Accesos</h2><div class="row"><a class="btn btn-secondary" href="#" data-nav="meetings">Ver reuniones</a><a class="btn btn-secondary" href="#" data-nav="config">Configuración</a></div></section>`;
+  $('#joinForm').addEventListener('submit',async e=>{e.preventDefault();const btn=$('#joinBtn'),msg=$('#joinMsg'),v=$('#joinUrl').value.trim();msg.hidden=true;btn.disabled=true;btn.innerHTML='<span class="spinner" aria-hidden="true"></span>Uniendo…';
+    if(!isValidJoinUrl(v)){msg.hidden=false;msg.textContent='El enlace no es válido. Debe ser de Google Meet con código o de Microsoft Teams.';btn.disabled=false;btn.textContent='Unirse a la reunión';$('#joinUrl').setAttribute('aria-invalid','true');return;}
+    try{const r=await api('/api/jobs',{method:'POST',body:JSON.stringify({url:v})});const d=await r.json().catch(()=>({}));
+      if(!r.ok){msg.hidden=false;msg.textContent=d.message||'No se pudo unir a la reunión.';toast(d.message||'Error al unirse',false);}
+      else{$('#joinCard form').hidden=true;$('#joinSuccess').hidden=false;toast('Reunión recibida');}
+    }catch{msg.hidden=false;msg.textContent='No se pudo contactar con el servidor.';toast('No se pudo contactar con el servidor',false);}
+    finally{if(!$('#joinSuccess')?.hidden===false){btn.disabled=false;btn.textContent='Unirse a la reunión';}}});
+}
+async function renderMeetings(){
+  showLoading('Reuniones');
+  let data; try{const r=await api('/api/meetings'); if(!r.ok)throw new Error('error'); data=(await r.json()).meetings||[];}catch{showError('Reuniones','No se pudieron cargar las reuniones.','meetings');return;}
+  $('#main').innerHTML=`<div class="row" style="justify-content:space-between"><h1>Reuniones</h1><a class="btn btn-primary" href="#" data-nav="dashboard">Unirse a una reunión</a></div>
+  <div class="field"><label for="search">Buscar</label><input id="search" type="search" placeholder="Buscar por identificador o proveedor"></div>
+  <div id="meetingsWrap">${meetingsTable(data)}</div>`;
+  const input=$('#search'); input.addEventListener('input',()=>{$('#meetingsWrap').innerHTML=meetingsTable(data.filter(m=>String(m.id).includes(input.value.trim())||provLabel(m.provider).toLowerCase().includes(input.value.trim().toLowerCase())));});
+}
+function meetingsTable(list){
+  if(!list.length)return `<div class="card empty"><img src="/static/brand/empty-state.png" alt="" onerror="this.style.display='none'">${avatarHtml('avatar-lg')}<h2>Sin reuniones</h2><p class="muted">Todavía no hay reuniones registradas.</p><a class="btn btn-primary" href="#" data-nav="dashboard">Unirse a una reunión</a></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>ID</th><th>Proveedor</th><th>Estado</th><th>Creada</th><th>Acciones</th></tr></thead><tbody>${list.map(m=>`<tr><td class="mono">#${m.id}</td><td>${esc(provLabel(m.provider))}</td><td>${badgeFor(m.status)}</td><td>${fmtDate(m.created_at)}</td><td><a href="#" data-goto-meeting="${m.id}">Ver detalle</a></td></tr>`).join('')}</tbody></table></div>`;
+}
+async function renderMeeting(id){
+  if(!id||Number.isNaN(id)){navigate('meetings');return;}
+  showLoading('Reunión');
+  let m; try{const r=await api('/api/meetings/'+id); if(r.status===404){$('#main').innerHTML=`<h1>Reunión</h1><div class="card"><h2>Reunión no encontrada</h2><p class="muted">La reunión #${id} no existe.</p><a class="btn btn-secondary" href="#" data-nav="meetings">Volver a reuniones</a></div>`;return;} if(!r.ok)throw new Error(); m=await r.json();}catch{showError('Reunión','No se pudo cargar la reunión.','meetings');return;}
+  let summaryHtml='<p class="muted">Sin resumen disponible.</p>', transcriptHtml='<p class="muted">Sin transcripción disponible.</p>';
+  if(m.summary){summaryHtml=`<pre>${esc(JSON.stringify(m.summary,null,2))}</pre>`;}
+  if(m.transcript_text){transcriptHtml=`<p class="small muted">La transcripción está disponible para descarga.</p><a class="btn btn-secondary btn-sm" href="/api/meetings/${m.id}/transcript/download">Descargar transcripción</a>`;}
+  $('#main').innerHTML=`<p><a href="#" data-nav="meetings">← Volver a reuniones</a></p><h1>Reunión #${m.id}</h1>
+  <div class="grid-2"><section class="card"><h2>Estado</h2>${badgeFor(m.status)}<p class="muted" style="margin-top:var(--space-3)">${esc(provLabel(m.provider))} · Creada ${fmtDate(m.created_at)}${m.ended_at?` · Finalizada ${fmtDate(m.ended_at)}`:''}${m.duration_seconds!=null?` · Duración ${fmtDur(m.duration_seconds)}`:''}</p>${m.error_message?`<p class="small">Error: ${esc(m.error_message)}</p>`:''}<div class="row" style="margin-top:var(--space-3)"><a class="btn btn-secondary btn-sm" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Abrir enlace</a>${m.status==='error'?`<button class="btn btn-primary btn-sm" type="button" id="retryBtn">Reintentar procesamiento</button>`:''}</div></section>
+  <section class="card"><h2>Resumen</h2>${summaryHtml}</section></div>
+  <section class="card"><h2>Transcripción</h2>${transcriptHtml}</section>`;
+  $('#retryBtn')?.addEventListener('click',async e=>{e.target.disabled=true;try{const r=await api(`/api/meetings/${m.id}/retry`,{method:'POST'}); if(r.ok){toast('Procesamiento completado');renderMeeting(m.id);}else{toast('No se pudo reintentar',false);e.target.disabled=false;}}catch{toast('No se pudo reintentar',false);e.target.disabled=false;}});
+}
+async function renderLogs(){
+  showLoading('Registros');
+  let data; try{const r=await api('/api/meetings'); if(!r.ok)throw new Error(); data=(await r.json()).meetings||[];}catch{showError('Registros','No se pudieron cargar los registros.','logs');return;}
+  const errors=data.filter(m=>m.status==='error');
+  $('#main').innerHTML=`<h1>Registros</h1><p class="muted">Errores recientes de reuniones. Los registros detallados del servidor no están expuestos por la API web.</p>
+  ${errors.length?`<div class="table-wrap"><table><thead><tr><th>ID</th><th>Error</th><th>Actualizada</th></tr></thead><tbody>${errors.map(m=>`<tr><td class="mono">#${m.id}</td><td>${esc(m.error_message||'—')}</td><td>${fmtDate(m.updated_at)}</td></tr>`).join('')}</tbody></table></div>`:`<div class="card empty">${avatarHtml('avatar-lg')}<h2>Sin errores</h2><p class="muted">No hay errores registrados.</p></div>`}`;
+}
+const GROUP_LABELS={acceso:'Acceso',bot:'Bot',sistema:'Sistema',transcripcion:'Transcripción',resumen:'Resumen',retencion:'Retención',reuniones:'Reuniones',mcp:'MCP',grabacion:'Grabación'};
+const GROUP_ORDER=['acceso','bot','reuniones','transcripcion','resumen','sistema','mcp','grabacion','retencion'];
+let configState=null;
+async function renderConfig(){
+  showLoading('Configuración');
+  let entries; try{const r=await api('/config'); if(!r.ok)throw new Error(); entries=(await r.json()).values||[];}catch{showError('Configuración','No se pudo cargar la configuración.','config');return;}
+  configState={entries,dirty:new Set()};
+  $('#main').innerHTML=`<h1>Configuración</h1><p class="muted">Valores leídos desde el esquema de la aplicación. Los cambios se guardan con un único botón.</p>
+  <div class="alert" role="note"><strong>Reinicio:</strong> los campos marcados con «requiere reinicio» necesitan reiniciar la aplicación para aplicarse.</div>
+  <div id="configFormWrap"></div>
+  <div class="row" style="margin-top:var(--space-4)"><button class="btn btn-primary" type="button" id="saveBtn">Guardar cambios</button><button class="btn btn-ghost" type="button" id="cancelBtn">Descartar</button><span id="configStatus" role="status" class="small muted"></span></div>`;
+  drawConfig();
+  $('#saveBtn').addEventListener('click',saveConfig);
+  $('#cancelBtn').addEventListener('click',()=>{renderConfig();toast('Cambios descartados');});
+}
+function fieldControl(f){
+  const id='cfg-'+f.key;
+  if(f.type==='bool')return `<div class="toggle-row"><span id="${id}-label">${esc(labelFor(f))}</span><span class="toggle"><input id="${id}" data-key="${f.key}" type="checkbox" ${f.value?'checked':''} aria-labelledby="${id}-label"><span class="track" aria-hidden="true"></span><span class="thumb" aria-hidden="true"></span></span></div>${descHtml(f)}`;
+  if(f.type==='enum')return `<div class="field" data-field="${f.key}"><label for="${id}">${esc(labelFor(f))}</label><select id="${id}" data-key="${f.key}">${(f.enum||[]).map(v=>`<option value="${esc(v)}" ${v===f.value?'selected':''}>${esc(v)}</option>`).join('')}</select>${descHtml(f)}<p class="error-text" data-error-for="${f.key}" hidden></p></div>`;
+  if(f.type==='int'||f.type==='float'){
+    if(f.min_value!=null&&f.max_value!=null&&f.max_value-f.min_value<=100000){const step=f.type==='float'?'0.1':'1';return `<div class="field" data-field="${f.key}"><label for="${id}">${esc(labelFor(f))}</label><div class="input-row"><input type="range" id="${id}-range" data-key="${f.key}" min="${f.min_value}" max="${f.max_value}" step="${step}" value="${f.value??''}"><input type="number" id="${id}" data-key="${f.key}" min="${f.min_value}" max="${f.max_value}" step="${step}" value="${f.value??''}" style="max-width:10rem"></div><p class="help">Valor: <span data-value-for="${f.key}">${esc(String(f.value??''))}</span></p>${descHtml(f)}<p class="error-text" data-error-for="${f.key}" hidden></p></div>`;}
+    return `<div class="field" data-field="${f.key}"><label for="${id}">${esc(labelFor(f))}</label><input id="${id}" data-key="${f.key}" type="number" ${f.min_value!=null?`min="${f.min_value}"`:''} ${f.max_value!=null?`max="${f.max_value}"`:''} value="${f.value??''}">${descHtml(f)}<p class="error-text" data-error-for="${f.key}" hidden></p></div>`;
+  }
+  const inputType=f.type==='url'?'url':(f.secret?'password':'text');
+  return `<div class="field" data-field="${f.key}"><label for="${id}">${esc(labelFor(f))}</label><div class="input-row"><input id="${id}" data-key="${f.key}" type="${inputType}" ${f.allow_empty?'':'required'} ${f.max_length?`maxlength="${f.max_length}"`:''} value="${f.secret?'':esc(f.value??'')}" ${f.secret&&(f.value==='***')?'placeholder="*** (sin cambios)"':''} autocomplete="${f.secret?'off':'off'}">${f.secret?`<button class="btn btn-secondary btn-sm" type="button" data-toggle-secret="${id}">Mostrar</button>`:''}</div>${descHtml(f)}<p class="error-text" data-error-for="${f.key}" hidden></p></div>`;
+}
+function labelFor(f){return f.key.replace(/_/g,' ').toLowerCase().replace(/^./,c=>c.toUpperCase());}
+function descHtml(f){let h='';if(f.description)h+=`<p class="help">${esc(f.description)}</p>`;if(f.requires_restart)h+='<p class="help">Requiere reinicio.</p>';if(f.default!==undefined&&f.default!==null&&f.default!=='')h+=`<p class="help">Valor por defecto: <span class="mono">${esc(String(f.default))}</span></p>`;if(f.source)h+=`<p class="help">Origen: ${esc(f.source)}</p>`;return h;}
+function drawConfig(){
+  const wrap=$('#configFormWrap'); if(!wrap||!configState)return;
+  const groups={}; for(const f of configState.entries){(groups[f.group]=groups[f.group]||[]).push(f);}
+  const ordered=Object.keys(groups).sort((a,b)=>{const ia=GROUP_ORDER.indexOf(a),ib=GROUP_ORDER.indexOf(b);return (ia<0?99:ia)-(ib<0?99:ib)||a.localeCompare(b);});
+  wrap.innerHTML=ordered.map(g=>`<section class="card" aria-labelledby="grp-${g}"><h2 id="grp-${g}">${esc(GROUP_LABELS[g]||g)}</h2>${groups[g].map(f=>`<div class="row" style="align-items:flex-start;justify-content:space-between;gap:var(--space-4)"><div style="flex:1;min-width:0">${fieldControl(f)}</div><div style="display:flex;flex-direction:column;gap:var(--space-2);padding-top:var(--space-2)">${f.source==='ui'?'<span class="badge badge-warning">Modificado</span>':''}<button class="btn btn-ghost btn-sm" type="button" data-reset="${f.key}">Restablecer</button></div></div><hr style="border:0;border-top:1px solid var(--border-subtle);margin:var(--space-4) 0">`).join('')}</section>`).join('');
+  bindConfigInputs();
+}
+function bindConfigInputs(){
+  $$('[data-key]').forEach(el=>{el.addEventListener('input',()=>{configState.dirty.add(el.dataset.key);clearFieldError(el.dataset.key);syncRange(el);});
+    el.addEventListener('change',()=>{configState.dirty.add(el.dataset.key);clearFieldError(el.dataset.key);syncRange(el);});});
+  $$('[data-toggle-secret]').forEach(b=>b.addEventListener('click',()=>{const inp=document.getElementById(b.dataset.toggleSecret);const show=inp.type==='password';inp.type=show?'text':'password';b.textContent=show?'Ocultar':'Mostrar';}));
+  $$('[data-reset]').forEach(b=>b.addEventListener('click',async()=>{const key=b.dataset.reset;b.disabled=true;try{const r=await api('/config/'+encodeURIComponent(key),{method:'DELETE'});if(!r.ok)throw new Error();toast('Valor restablecido');renderConfig();}catch{toast('No se pudo restablecer',false);b.disabled=false;}}));
+}
+function syncRange(el){
+  const key=el.dataset.key;
+  if(el.type==='range'){const num=document.getElementById('cfg-'+key); if(num){num.value=el.value;} const v=document.querySelector(`[data-value-for="${key}"]`); if(v)v.textContent=el.value;}
+  else if(el.type==='number'){const range=document.getElementById('cfg-'+key+'-range'); if(range){range.value=el.value;} const v=document.querySelector(`[data-value-for="${key}"]`); if(v)v.textContent=el.value;}
+}
+function setFieldError(key,msg){const el=document.querySelector(`[data-error-for="${key}"]`);const inp=document.querySelector(`[data-key="${key}"]`);if(el){el.hidden=!msg;el.textContent=msg||'';}if(inp&&inp.type!=='range')inp.setAttribute('aria-invalid',msg?'true':'false');}
+function clearFieldError(key){setFieldError(key,'');}
+function readConfigValues(){
+  const values={}; let valid=true;
+  for(const f of configState.entries){
+    const els=$$('[data-key="'+f.key+'"]');
+    if(!els.length)continue;
+    let raw;
+    if(f.type==='bool'){raw=els.find(e=>e.type==='checkbox')?.checked??f.value;}
+    else if(f.type==='int'||f.type==='float'){const num=els.find(e=>e.type==='number'); raw=num?num.value:f.value;}
+    else{const inp=els.find(e=>e.type!=='range'); raw=inp?inp.value:f.value;}
+    if(f.secret&&(raw===''||raw==='***')){continue;}
+    if(!configState.dirty.has(f.key))continue;
+    if(f.type==='bool')values[f.key]=raw;
+    else if(f.type==='int'||f.type==='float'){
+      if(raw===''||raw==null){setFieldError(f.key,'Introduce un número.');valid=false;continue;}
+      const n=f.type==='int'?Number.parseInt(raw,10):Number.parseFloat(raw);
+      if(Number.isNaN(n)||(f.type==='int'&&!Number.isInteger(n))){setFieldError(f.key,'Introduce un número válido.');valid=false;continue;}
+      if(f.min_value!=null&&n<f.min_value){setFieldError(f.key,`Debe ser al menos ${f.min_value}.`);valid=false;continue;}
+      if(f.max_value!=null&&n>f.max_value){setFieldError(f.key,`Debe ser como máximo ${f.max_value}.`);valid=false;continue;}
+      values[f.key]=n;
+    } else {
+      const v=String(raw).trim();
+      if(v===''&&!f.allow_empty){setFieldError(f.key,'Este campo no puede estar vacío.');valid=false;continue;}
+      if(f.max_length&&v.length>f.max_length){setFieldError(f.key,`Supera los ${f.max_length} caracteres.`);valid=false;continue;}
+      if(f.type==='url'&&v&&!/^https?:\/\/.+\..+/.test(v)){setFieldError(f.key,'Introduce una URL http(s) válida.');valid=false;continue;}
+      values[f.key]=v;
+    }
+  }
+  return {values,valid};
+}
+async function saveConfig(){
+  const btn=$('#saveBtn'),status=$('#configStatus');btn.disabled=true;status.textContent='';
+  const {values,valid}=readConfigValues();
+  if(!valid){status.textContent='Hay errores en el formulario.';btn.disabled=false;return;}
+  if(!Object.keys(values).length){toast('Sin cambios');btn.disabled=false;return;}
+  try{const r=await api('/config',{method:'PUT',body:JSON.stringify({values})});const d=await r.json().catch(()=>({}));
+    if(!r.ok){let errs=[];if(Array.isArray(d.errors))errs=d.errors;else if(d.error)errs=[d.error];
+      errs.forEach(e=>{const key=String(e).split(/[:\s]/)[0];const f=configState.entries.find(x=>x.key===key);if(f)setFieldError(f.key,String(e));});
+      status.textContent='No se pudieron guardar los cambios.';toast('Error al guardar',false);btn.disabled=false;return;}
+    toast('Configuración guardada');renderConfig();
+  }catch{status.textContent='No se pudo guardar.';toast('No se pudo guardar',false);btn.disabled=false;}
+}
+checkHealth(); navigate('dashboard');
+</script>
+</body>
+</html>

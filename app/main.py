@@ -95,6 +95,18 @@ def put_config(body: dict):
         return JSONResponse({"error": "invalid_config", "errors": errors}, status_code=400)
     return {"status": "ok", "saved": sorted(coerced)}
 
+@app.delete("/config/{key}", dependencies=[Depends(require_session)])
+def delete_config(key: str):
+    from .config_schema import FIELDS_BY_KEY
+    if key not in FIELDS_BY_KEY: raise HTTPException(404, {"error": "unknown key"})
+    s = get_settings()
+    import sqlite3 as _s
+    storage_key = "admin_password_hash" if key == "ADMIN_PASSWORD" else key
+    with _s.connect(s.data_dir / "bender.db") as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute("DELETE FROM settings WHERE key = ?", (storage_key,))
+    return {"status": "ok", "deleted": key}
+
 def _public_settings() -> dict:
     s = get_settings()
     return {"admin_user": s.admin_user, "whisper_url": s.whisper_url, "whisper_model": s.whisper_model, "whisper_api_key_set": bool(s.whisper_api_key), "whisper_language": s.whisper_language, "llm_base_url": s.llm_base_url, "llm_model": s.llm_model, "llm_api_key_set": bool(s.llm_api_key), "bot_display_name": s.bot_display_name, "meet_enabled": s.meet_enabled, "teams_enabled": s.teams_enabled, "default_provider": s.default_provider, "audio_retention_days": s.audio_retention_days, "tz": s.tz, "data_dir": str(s.data_dir), "port": s.port, "avatar_url": "/api/avatar"}
@@ -133,7 +145,7 @@ def put_settings_api(body: dict):
         except (TypeError, ValueError): raise HTTPException(400, {"error": "invalid audio_retention_days"})
         if d < 1: raise HTTPException(400, {"error": "invalid audio_retention_days"})
         updates["audio_retention_days"] = str(d)
-    if updates: db.set_settings(s.data_dir, updates)
+    if updates: db.set_settings(s.data_dir, {k.upper(): v for k, v in updates.items()})
     return _public_settings()
 
 @app.post("/api/password", dependencies=[Depends(require_session)])
