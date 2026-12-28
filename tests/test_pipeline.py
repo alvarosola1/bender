@@ -1,6 +1,5 @@
 """Tests del pipeline: Whisper y LLM mockeados (sin red externa)."""
 import json
-import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -75,7 +74,9 @@ def test_pipeline_whisper_falla_y_reintenta(tmp_path, monkeypatch):
     audio = tmp_path / "audio.wav"; _make_wav(audio, 3)
     mid = db.insert_pending(tmp_path, "meet", "https://meet.google.com/abc-defg-hij", "Bender")
     db.update_meeting(tmp_path, mid, audio_path=str(audio), status="processing")
-    import httpx, time
+    import time
+
+    import httpx
     monkeypatch.setattr(time, "sleep", lambda *a, **k: None)
     monkeypatch.setattr(httpx, "post", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
     with pytest.raises(RuntimeError): pipeline.process_meeting(mid, settings)
@@ -96,7 +97,8 @@ def test_split_audio(tmp_path):
 
 def test_retention(tmp_path):
     settings = _settings(tmp_path)
-    import os, time
+    import os
+    import time
     d = tmp_path / "audio"; d.mkdir()
     old = d / "old.wav"; old.write_bytes(b"x"); os.utime(old, (time.time() - 10 * 86400, time.time() - 10 * 86400))
     new = d / "new.wav"; new.write_bytes(b"x")

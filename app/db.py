@@ -1,7 +1,9 @@
-import sqlite3, unicodedata
+import sqlite3
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meetings (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, provider TEXT NOT NULL CHECK (provider IN ('meet','teams')), url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','done','error')), started_at TEXT, ended_at TEXT, bot_display_name TEXT NOT NULL DEFAULT 'Bender', audio_path TEXT, transcript_path TEXT, transcript_text TEXT, summary TEXT, language TEXT, error_message TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_meetings_created_at ON meetings (created_at DESC);

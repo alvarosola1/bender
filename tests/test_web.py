@@ -1,11 +1,15 @@
-import os, tempfile
+import os
+import tempfile
+
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 os.environ["ADMIN_USER"] = "admin"
 os.environ["ADMIN_PASSWORD"] = "secret123"
 os.environ["WHISPER_URL"] = "http://whisper:8080"
 os.environ["LLM_BASE_URL"] = "http://llm:8000/v1"
 from fastapi.testclient import TestClient
+
 from app.main import app
+
 c = TestClient(app, follow_redirects=False)
 assert c.get("/api/settings").status_code == 401
 r = c.post("/login", data={"username": "admin", "password": "secret123"})

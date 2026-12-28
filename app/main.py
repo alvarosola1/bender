@@ -6,14 +6,22 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from fastapi.staticfiles import StaticFiles
+
 from . import config_loader, db, pipeline
 from .config import check_password, get_settings, password_hash
 from .providers import detect_provider, is_valid_meeting_url
+
 log = logging.getLogger("bender")
 app = FastAPI(title="Bender")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -28,7 +36,7 @@ def _secret(data_dir: Path) -> str:
     return hashlib.sha256((os.getenv("ADMIN_USER", "") + "|" + os.getenv("ADMIN_PASSWORD", "") + "|" + str(data_dir)).encode()).hexdigest()
 
 def _make_cookie(data_dir: Path) -> str:
-    exp = int((datetime.now(timezone.utc) + timedelta(seconds=COOKIE_MAX_AGE)).timestamp())
+    exp = int((datetime.now(UTC) + timedelta(seconds=COOKIE_MAX_AGE)).timestamp())
     payload = f"admin:{exp}"
     return f"{payload}.{_sign(payload, _secret(data_dir))}"
 
@@ -39,7 +47,7 @@ def _valid_session(request: Request) -> bool:
     try:
         payload, sig = token.rsplit(".", 1)
         user, exp_s = payload.split(":", 1)
-        if user != "admin" or int(exp_s) < int(datetime.now(timezone.utc).timestamp()):
+        if user != "admin" or int(exp_s) < int(datetime.now(UTC).timestamp()):
             return False
         return hmac.compare_digest(sig, _sign(payload, _secret(get_settings().data_dir)))
     except Exception:
@@ -132,7 +140,7 @@ def put_settings_api(body: dict):
             if not v or len(v) > maxlen: raise HTTPException(400, {"error": f"invalid {key}"})
             updates[key] = v
     for key in ("whisper_api_key", "llm_api_key"):
-        if key in body and body[key]: updates[key] = str(body[key]).strip()[:512]
+        if body.get(key): updates[key] = str(body[key]).strip()[:512]
     for key in ("meet_enabled", "teams_enabled"):
         if key in body:
             if not isinstance(body[key], bool): raise HTTPException(400, {"error": f"invalid {key}"})
