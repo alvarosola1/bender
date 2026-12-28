@@ -1,12 +1,14 @@
-import os, tempfile
-import pytest
+import os
+import tempfile
+
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 from app import config_loader as cl
 from app.config_schema import SCHEMA
 
+
 def test_schema_cubre_env_vars():
     keys = {f.key for f in SCHEMA}
-    for expected in {"ADMIN_USER", "ADMIN_PASSWORD", "WHISPER_URL", "WHISPER_MODEL", "LLM_BASE_URL", "LLM_MODEL", "DATA_DIR", "PORT", "MEET_ENABLED", "DEFAULT_PROVIDER", "MCP_PORT", "AUDIO_RETENTION_DAYS", "TZ"}:
+    for expected in ("ADMIN_USER", "ADMIN_PASSWORD", "WHISPER_URL", "WHISPER_MODEL", "LLM_BASE_URL", "LLM_MODEL", "DATA_DIR", "PORT", "MEET_ENABLED", "DEFAULT_PROVIDER", "MCP_PORT", "AUDIO_RETENTION_DAYS", "TZ"):
         assert expected in keys
 
 def test_validate_ok_y_errores():

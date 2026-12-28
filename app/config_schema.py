@@ -1,6 +1,7 @@
 """Esquema único de configuración de Bender."""
 from dataclasses import dataclass
 
+
 @dataclass(frozen=True)
 class ConfigField:
     key: str

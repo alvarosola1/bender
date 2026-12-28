@@ -1,5 +1,4 @@
 """Assets servidos: favicon, avatar de respaldo y og-image deben existir."""
-import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -13,6 +13,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+
 def _normalize(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
@@ -151,7 +152,7 @@ def meeting_detail(id: int) -> str:
     return json.dumps(get_meeting(id), ensure_ascii=False, default=str)
 
 def main() -> None:
-    import argparse, uvicorn
+    import uvicorn
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import JSONResponse
     parser = argparse.ArgumentParser(); parser.add_argument("--transport", choices=["stdio", "http"], default=None); parser.add_argument("--port", type=int, default=None); args = parser.parse_args()
