@@ -1,9 +1,4 @@
-"""Configuración desde variables de entorno, con sobrescritura en caliente en SQLite.
-
-Las variables se leen al arrancar; los cambios guardados vía PUT /api/settings
-se leen de la tabla `settings` (clave-valor) en cada llamada a get_settings(),
-de modo que se aplican sin reiniciar.
-"""
+"""Configuración desde variables de entorno, con sobrescritura en caliente en SQLite."""
 import hashlib
 import os
 import sqlite3
@@ -42,6 +37,9 @@ class Settings:
     port: int = 8000
     admin_user: str = ""
     admin_password: str = ""
+    mcp_transport: str = "stdio"
+    mcp_port: int = 8001
+    mcp_auth_token: str = ""
 
 
 def _load_overrides(data_dir: Path) -> dict[str, str]:
@@ -108,41 +106,16 @@ def _from_env() -> Settings:
         max_minutes = int(os.getenv("MAX_MEETING_MINUTES", "240"))
     except ValueError:
         max_minutes = 240
-
     def _int(name, default):
         try:
             return int(os.getenv(name, str(default)))
         except ValueError:
             return default
-
     try:
         _temp = float(os.getenv("LLM_TEMPERATURE", "0.2"))
     except ValueError:
         _temp = 0.2
-    return Settings(
-        bot_display_name=os.getenv("BOT_DISPLAY_NAME", "Bender") or "Bender",
-        bot_avatar_path=avatar,
-        data_dir=data_dir,
-        tz=os.getenv("TZ", "Europe/Madrid") or "Europe/Madrid",
-        max_meeting_minutes=max(1, max_minutes),
-        meet_enabled=_bool("MEET_ENABLED", True),
-        teams_enabled=_bool("TEAMS_ENABLED", True),
-        default_provider=os.getenv("DEFAULT_PROVIDER", "meet") if os.getenv("DEFAULT_PROVIDER") in {"meet", "teams"} else "meet",
-        whisper_url=(os.getenv("WHISPER_URL") or "").rstrip("/"),
-        whisper_model=os.getenv("WHISPER_MODEL") or "",
-        whisper_api_key=os.getenv("WHISPER_API_KEY") or "",
-        whisper_language=os.getenv("WHISPER_LANGUAGE") or "auto",
-        whisper_chunk_seconds=max(30, _int("WHISPER_CHUNK_SECONDS", 1500)),
-        llm_base_url=(os.getenv("LLM_BASE_URL") or "").rstrip("/"),
-        llm_model=os.getenv("LLM_MODEL") or "",
-        llm_api_key=os.getenv("LLM_API_KEY") or "",
-        llm_temperature=_temp,
-        llm_max_tokens=max(1, _int("LLM_MAX_TOKENS", 1024)),
-        audio_retention_days=max(1, _int("AUDIO_RETENTION_DAYS", 7)),
-        port=_int("PORT", 8000),
-        admin_user=os.getenv("ADMIN_USER") or "",
-        admin_password=os.getenv("ADMIN_PASSWORD") or "",
-    )
+    return Settings(bot_display_name=os.getenv("BOT_DISPLAY_NAME", "Bender") or "Bender", bot_avatar_path=avatar, data_dir=data_dir, tz=os.getenv("TZ", "Europe/Madrid") or "Europe/Madrid", max_meeting_minutes=max(1, max_minutes), meet_enabled=_bool("MEET_ENABLED", True), teams_enabled=_bool("TEAMS_ENABLED", True), default_provider=os.getenv("DEFAULT_PROVIDER", "meet") if os.getenv("DEFAULT_PROVIDER") in {"meet", "teams"} else "meet", whisper_url=(os.getenv("WHISPER_URL") or "").rstrip("/"), whisper_model=os.getenv("WHISPER_MODEL") or "", whisper_api_key=os.getenv("WHISPER_API_KEY") or "", whisper_language=os.getenv("WHISPER_LANGUAGE") or "auto", whisper_chunk_seconds=max(30, _int("WHISPER_CHUNK_SECONDS", 1500)), llm_base_url=(os.getenv("LLM_BASE_URL") or "").rstrip("/"), llm_model=os.getenv("LLM_MODEL") or "", llm_api_key=os.getenv("LLM_API_KEY") or "", llm_temperature=_temp, llm_max_tokens=max(1, _int("LLM_MAX_TOKENS", 1024)), audio_retention_days=max(1, _int("AUDIO_RETENTION_DAYS", 7)), port=_int("PORT", 8000), admin_user=os.getenv("ADMIN_USER") or "", admin_password=os.getenv("ADMIN_PASSWORD") or "", mcp_transport=os.getenv("MCP_SERVER_TRANSPORT", "stdio") if os.getenv("MCP_SERVER_TRANSPORT", "stdio") in {"stdio", "http"} else "stdio", mcp_port=_int("MCP_PORT", 8001), mcp_auth_token=os.getenv("MCP_AUTH_TOKEN", "") or "")
 
 
 def get_settings() -> Settings:
