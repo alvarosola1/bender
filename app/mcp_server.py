@@ -167,6 +167,7 @@ def main() -> None:
                     return await call_next(request)
             uvicorn.run(_Auth(mcp.http_app()), host="0.0.0.0", port=int(os.getenv("MCP_PORT", "8001")))
         else:
+            mcp.settings.port = int(os.getenv("MCP_PORT", "8001"))
             mcp.run(transport="streamable-http")
     else:
         mcp.run(transport="stdio")
