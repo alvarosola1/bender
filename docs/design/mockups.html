@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bender — Mockups de referencia (design system)</title>
+<style>
+:root{--bg:#070d14;--panel:#162635;--panel2:#0f1a26;--text:#eef4f8;--muted:#9fb3c8;--accent:#f5b544;--accent2:#ffd166;--border:#2a425a;--ok:#4ade80;--warn:#fbbf24;--err:#f87171;--joined:#7dd3fc;--idle:#9fb3c8;--radius:12px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5}
+a{color:var(--accent);text-decoration:none}.mono{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:1rem;padding:.75rem 1.25rem;background:#0b141f;border-bottom:1px solid var(--border)}
+.topbar .mark{width:34px;height:34px;border-radius:9px;background:#f5b544;color:#1a1206;display:grid;place-items:center;font-weight:900}
+.wrap{max-width:1180px;margin:0 auto;padding:1.5rem 1rem 3rem}
+.screen{border:1px solid var(--border);border-radius:16px;overflow:hidden;margin:1.5rem 0;background:var(--panel2)}
+.screen-head{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:1rem 1.25rem;border-bottom:1px solid var(--border)}
+.screen-head p{margin:.25rem 0 0;color:var(--muted);font-size:.9rem}
+.frame{display:grid;grid-template-columns:220px 1fr;min-height:520px}
+.side{background:#0b141f;padding:1rem;border-right:1px solid var(--border)}
+.side .who{display:flex;gap:.7rem;align-items:center;padding:.4rem .25rem 1rem;border-bottom:1px solid var(--border)}
+.avatar{width:42px;height:42px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#ffe9a8,#f5b544 45%,#7a6a2e);display:grid;place-items:center;font-weight:900;color:#1a1206;border:2px solid var(--border)}
+.nav{display:grid;gap:.35rem;margin-top:1rem}.nav a{display:flex;gap:.6rem;padding:.55rem .7rem;border-radius:8px;color:var(--muted);border:1px solid transparent}
+.nav a.on{background:#162635;color:var(--text);border-color:var(--border)}.nav a:hover{color:var(--text)}
+.main{padding:1.5rem;background:#0f1a26}.main h2{margin:.2rem 0 .25rem}.main .sub{color:var(--muted);margin:0 0 1.25rem}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:1.1rem}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1rem}
+.badge{display:inline-flex;align-items:center;gap:.4rem;padding:.15rem .6rem;border:1px solid var(--border);border-radius:999px;font-size:.78rem;font-weight:600}
+.dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+.btn{display:inline-flex;align-items:center;gap:.5rem;padding:.6rem 1rem;border-radius:8px;font-weight:700;border:1px solid transparent;cursor:pointer}
+.btn-p{background:var(--accent);color:#1a1206}.btn-s{background:transparent;color:var(--text);border-color:var(--border)}.btn-d{background:transparent;color:var(--err);border-color:var(--border)}
+input,select{width:100%;padding:.6rem .7rem;border-radius:8px;border:1px solid var(--border);background:#0b141f;color:var(--text)}
+label{display:block;font-size:.85rem;font-weight:600;margin:.8rem 0 .35rem}
+table{width:100%;border-collapse:collapse}th,td{padding:.6rem .5rem;text-align:left;border-bottom:1px solid var(--border)}th{font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.field{display:flex;justify-content:space-between;gap:1rem;align-items:center;padding:.8rem 0;border-bottom:1px solid var(--border)}
+.switch{width:44px;height:24px;border-radius:999px;background:#22394f;position:relative;flex:none}.switch:after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#eef4f8}.switch.on{background:#16a34a}.switch.on:after{left:23px}
+.note{border:1px dashed var(--border);border-radius:12px;padding:1rem;color:var(--muted)}
+@media(max-width:760px){.frame{grid-template-columns:1fr}.side{display:none}.grid{grid-template-columns:1fr}}
+</style></head><body>
+<header class="topbar"><div class="mark">B</div><div><strong>Bender — design system</strong><div class="mono" style="color:var(--muted);font-size:.8rem">mockups de referencia · docs/design/mockups.html · no es la app en producción</div></div><span class="badge" style="color:var(--ok)"><span class="dot"></span>oscuro por defecto</span></header>
+<main class="wrap"><p style="color:var(--muted);max-width:70ch">Referencia visual de la identidad “Bender becario de Futurama” en una UI profesional: fondo casi negro azulado, acento ámbar metálico, verde fósforo reservado a estado de terminal, sin ilustración caricaturesca. Los valores exactos están en <code>app/static/tokens.css</code> y <code>docs/design-system.md</code>.</p>
+<section class="screen" id="dashboard"><div class="screen-head"><div><h2>1 · Dashboard / estado del bot</h2><p>Estado, acceso rápido a unirse y reuniones recientes.</p></div><span class="badge" style="color:var(--ok)"><span class="dot"></span>ok</span></div>
+<div class="frame"><aside class="side"><div class="who"><div class="avatar">B</div><div><strong>Bender</strong><div style="color:var(--muted);font-size:.85rem">bot de reuniones</div></div></div><nav class="nav"><a class="on" href="#dashboard">● Dashboard</a><a href="#reunion">Reuniones</a><a href="#config">Configuración</a><a href="#dashboard">Logs</a></nav></aside>
+<div class="main"><p class="mono" style="color:var(--ok);font-size:.85rem">&gt; bender status</p><h2>Estado del bot</h2><p class="sub">Bender está operativo. Puedes enviar un enlace y unirse sin salir de esta pantalla.</p>
+<div class="grid"><div class="card"><div style="color:var(--muted);font-size:.85rem">Estado</div><p style="margin:.4rem 0"><span class="badge" style="color:var(--ok)"><span class="dot"></span>online</span></p><p style="color:var(--muted);font-size:.9rem;margin:0">Última comprobación hace 12 s</p></div><div class="card"><div style="color:var(--muted);font-size:.85rem">Reuniones hoy</div><p style="font-size:1.8rem;margin:.3rem 0">3</p><p style="color:var(--muted);margin:0;font-size:.9rem">1 en curso · 2 completadas</p></div><div class="card"><div style="color:var(--muted);font-size:.85rem">Cola</div><p style="font-size:1.8rem;margin:.3rem 0">0</p><p style="color:var(--muted);margin:0;font-size:.9rem">Sin trabajos pendientes</p></div></div>
+<div class="card" style="margin-top:1rem"><h3>Unirse a una reunión</h3><label for="u1">Enlace de reunión</label><input id="u1" placeholder="https://meet.google.com/…"><div style="margin-top:1rem;display:flex;gap:.6rem"><button class="btn btn-p">Unirme</button><button class="btn btn-s">Ver historial</button></div></div></div></div></section>
+<section class="screen" id="reunion"><div class="screen-head"><div><h2>2 · Detalle de reunión</h2><p>Resumen, transcripción y estado de grabación. Sin datos de ejemplo inventados en la app: aquí solo se muestra el formato.</p></div><span class="badge" style="color:var(--joined)"><span class="dot"></span>joined</span></div>
+<div class="frame"><aside class="side"><div class="who"><div class="avatar">B</div><div><strong>Bender</strong><div style="color:var(--muted);font-size:.85rem">bot de reuniones</div></div></div><nav class="nav"><a href="#dashboard">Dashboard</a><a class="on" href="#reunion">● Reuniones</a><a href="#config">Configuración</a></nav></aside>
+<div class="main"><p class="mono" style="color:var(--muted);font-size:.85rem">reuniones / detalle</p><h2>Reunión — detalle</h2><p class="sub">Estado: unido y grabando. La transcripción aparece cuando la grabación termina.</p>
+<div class="card"><p style="margin:.2rem 0"><span class="badge" style="color:var(--joined)"><span class="dot"></span>joined</span> <span class="badge">Google Meet</span></p><h3>Resumen</h3><p style="color:var(--muted)">Pendiente de procesar. No se muestra un resumen inventado.</p><div style="display:flex;gap:.6rem;margin-top:1rem"><button class="btn btn-s">Descargar audio</button><button class="btn btn-s">Copiar transcripción</button><button class="btn btn-d">Eliminar</button></div></div>
+<div class="card" style="margin-top:1rem"><h3>Transcripción</h3><div class="note">Vacío hasta que termine la grabación.</div></div></div></div></section>
+<section class="screen" id="config"><div class="screen-head"><div><h2>3 · Configuración</h2><p>Controles de solo lectura de referencia: el valor real se edita desde la pantalla de Configuración de la app.</p></div><span class="badge">solo referencia</span></div>
+<div class="frame"><aside class="side"><div class="who"><div class="avatar">B</div><div><strong>Bender</strong><div style="color:var(--muted);font-size:.85rem">bot de reuniones</div></div></div><nav class="nav"><a href="#dashboard">Dashboard</a><a href="#reunion">Reuniones</a><a class="on" href="#config">● Configuración</a></nav></aside>
+<div class="main"><h2>Configuración</h2><p class="sub">Vista de referencia visual. Cambia de valores en la app, no en este mockup.</p>
+<div class="card"><h3>Bot</h3><div class="field"><div><strong>Nombre del bot</strong><div style="color:var(--muted);font-size:.9rem">Nombre que se anuncia al unirse.</div></div><span>Bender</span></div>
+<div class="field"><div><strong>Grabación automática</strong><div style="color:var(--muted);font-size:.9rem">Graba al unirse sin confirmación manual.</div></div><span class="switch on" aria-hidden="true"></span></div>
+<div class="field"><div><strong>Idioma de transcripción</strong><div style="color:var(--muted);font-size:.9rem">Idioma por defecto para Whisper.</div></div><select style="width:auto" disabled><option>Español</option></select></div>
+<p style="color:var(--muted);font-size:.9rem">Para editar estos valores, usa la pantalla de Configuración dentro de Bender.</p></div></div></div></section>
+</main></body></html>
