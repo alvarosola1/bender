@@ -26,6 +26,24 @@ curl http://localhost:8000/healthz
 La web está en `http://<host>:8000`. Los datos se guardan en `./data`
 (volumen montado en `/data` dentro del contenedor).
 
+## Arranque local (sin Docker)
+
+Requiere Python ≥ 3.11. Solo sirve para pruebas; en producción usa Docker.
+
+```bash
+git clone https://github.com/alvarosola1/bender.git
+cd bender
+python3 -m venv .venv
+.venv/bin/python -m pip install -e . pytest httpx
+cp .env.example .env   # rellena ADMIN_PASSWORD, WHISPER_* y LLM_*
+# Carga las variables de .env y arranca en una terminal:
+set -a; . ./.env; set +a
+DATA_DIR=./data .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Luego abre `http://127.0.0.1:8000` y entra con `ADMIN_USER`/`ADMIN_PASSWORD`.
+Para ejecutar las pruebas: `make test` (equivale a `.venv/bin/python -m pytest -q`).
+
 ## Proxmox (helper)
 
 Ejecutar en el host Proxmox como `root`:
