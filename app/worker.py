@@ -91,7 +91,7 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
         raise ValueError(f"URL no reconocida: {url}")
     provider = detect_provider(url)
     _log("join_started", meeting_id=meeting_id, provider=provider)
-    recorder = ChunkRecorder(meeting_id=meeting_id, data_dir=settings.data_dir, sink="bender_sink.monitor", chunk_seconds=60)
+    recorder = ChunkRecorder(meeting_id=meeting_id, data_dir=settings.data_dir, sink=settings.audio_sink, chunk_seconds=settings.record_chunk_seconds)
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage"])
@@ -106,7 +106,7 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
             else:
                 await _join_teams(page, url, settings.bot_display_name)
             _log("joined", meeting_id=meeting_id, provider=provider)
-            ended = await _wait_for_end(page, timeout_seconds=120)
+            ended = await _wait_for_end(page, timeout_seconds=settings.end_check_timeout_seconds, poll_seconds=float(settings.end_poll_seconds))
             _log("meeting_end_wait", meeting_id=meeting_id, ended=ended)
         finally:
             try:
