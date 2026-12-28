@@ -15,7 +15,7 @@ DISK_GB="${BENDER_DISK_GB:-8}"
 BRIDGE="${BENDER_BRIDGE:-vmbr0}"
 REPO_URL="${BENDER_REPO_URL:-https://github.com/alvarosola1/bender.git}"
 if [[ -n "${BENDER_GIT_TOKEN:-}" && "$REPO_URL" =~ ^https://github.com/ ]]; then
-  REPO_URL="https://x-access-token:${BENDER_GIT_TOKEN}@${REPO_URL#https://github.com/}"
+  REPO_URL="https://x-access-token:${BENDER_GIT_TOKEN}@github.com${REPO_URL#https://github.com/}"
 fi
 INSTALL_DIR="/opt/bender"
 ENV_FILE="${BENDER_ENV_FILE:-}"
