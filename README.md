@@ -99,4 +99,5 @@ puede solicitar con `POST /api/cleanup`.
   desde dentro del contenedor.
 
 Ver también `docs/ARCHITECTURE.md`, `docs/CONTRACTS.md` y
-`docs/TESTING.md`.
+`docs/TESTING.md`. El flujo de unión y cómo probarlo está en
+`docs/join.md`.

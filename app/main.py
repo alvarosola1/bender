@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -12,7 +13,8 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from . import db, pipeline
 from .config import check_password, get_settings, password_hash
-from .providers import detect_provider
+from .providers import detect_provider, is_valid_meeting_url
+log = logging.getLogger("bender")
 app = FastAPI(title="Bender")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 COOKIE_NAME = "bender_session"
@@ -191,14 +193,24 @@ def get_summary(meeting_id: int):
 @app.post("/api/jobs", dependencies=[Depends(require_session)])
 async def create_job(body: dict):
     url = body.get("url") if isinstance(body, dict) else None
-    if not isinstance(url, str) or not url.strip(): raise HTTPException(400, {"error": "invalid_request"})
-    provider = detect_provider(url.strip())
-    if not provider: raise HTTPException(400, {"error": "invalid_url"})
+    if not isinstance(url, str) or not url.strip():
+        log.info(json.dumps({"event": "join_error", "reason": "empty_url"}))
+        return JSONResponse({"error": "invalid_request", "message": "Falta el enlace de la reunión."}, status_code=400)
+    if not is_valid_meeting_url(url.strip()):
+        log.info(json.dumps({"event": "join_error", "reason": "invalid_url", "url": url.strip()[:200]}))
+        return JSONResponse({"error": "invalid_url", "message": "El enlace no parece una reunión de Google Meet ni de Microsoft Teams. Pega el enlace completo, por ejemplo https://meet.google.com/abc-defg-hij."}, status_code=400)
     s = get_settings()
-    if (provider == "meet" and not s.meet_enabled) or (provider == "teams" and not s.teams_enabled): raise HTTPException(400, {"error": "invalid_url"})
+    provider = detect_provider(url.strip())
+    if (provider == "meet" and not s.meet_enabled) or (provider == "teams" and not s.teams_enabled):
+        return JSONResponse({"error": "provider_disabled", "message": f"El proveedor {provider} está desactivado en la configuración."}, status_code=400)
     meeting_id = db.insert_pending(s.data_dir, provider, url.strip(), s.bot_display_name)
+    log.info(json.dumps({"event": "join_started", "meeting_id": meeting_id, "provider": provider}))
     async def _run(mid: int, u: str):
-        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.worker", str(mid), u, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL); _processes[mid] = proc; await proc.wait(); _processes.pop(mid, None)
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.worker", str(mid), u, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        _processes[mid] = proc
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=300)
+        _processes.pop(mid, None)
+        if out: log.info(out.decode(errors="replace")[:2000])
     asyncio.create_task(_run(meeting_id, url.strip())); return JSONResponse({"id": meeting_id, "status": "pending"}, status_code=202)
 
 @app.post("/api/jobs/{meeting_id}/stop", dependencies=[Depends(require_session)])
