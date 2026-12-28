@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from . import db, pipeline
+from . import config_loader, db, pipeline
 from .config import check_password, get_settings, password_hash
 from .providers import detect_provider
 app = FastAPI(title="Bender")
@@ -78,6 +78,21 @@ def index(request: Request):
 def healthz():
     return {"status": "ok"}
 
+@app.get("/config", dependencies=[Depends(require_session)])
+def get_config():
+    return {"values": config_loader.load_effective()}
+
+@app.put("/config", dependencies=[Depends(require_session)])
+def put_config(body: dict):
+    values = body.get("values") if isinstance(body, dict) and isinstance(body.get("values"), dict) else body
+    if not isinstance(values, dict) or not values:
+        raise HTTPException(400, {"error": "se requiere un objeto 'values' no vacío"})
+    s = get_settings()
+    coerced, errors = config_loader.save_overrides(values, s.data_dir)
+    if errors:
+        return JSONResponse({"error": "invalid_config", "errors": errors}, status_code=400)
+    return {"status": "ok", "saved": sorted(coerced)}
+
 def _public_settings() -> dict:
     s = get_settings()
     return {"admin_user": s.admin_user, "whisper_url": s.whisper_url, "whisper_model": s.whisper_model, "whisper_api_key_set": bool(s.whisper_api_key), "whisper_language": s.whisper_language, "llm_base_url": s.llm_base_url, "llm_model": s.llm_model, "llm_api_key_set": bool(s.llm_api_key), "bot_display_name": s.bot_display_name, "meet_enabled": s.meet_enabled, "teams_enabled": s.teams_enabled, "default_provider": s.default_provider, "audio_retention_days": s.audio_retention_days, "tz": s.tz, "data_dir": str(s.data_dir), "port": s.port, "avatar_url": "/api/avatar"}
@@ -89,8 +104,7 @@ def get_settings_api():
 @app.get("/api/mcp-info", dependencies=[Depends(require_session)])
 def mcp_info():
     s = get_settings()
-    host = os.getenv("MCP_HOST", "localhost")
-    url = f"http://{host}:{s.mcp_port}/mcp"
+    url = f"http://{s.mcp_host}:{s.mcp_port}/mcp"
     return {"transport": s.mcp_transport, "port": s.mcp_port, "url": url if s.mcp_transport == "http" else None, "token": s.mcp_auth_token or None, "token_set": bool(s.mcp_auth_token), "stdio_command": "bender-mcp", "stdio_args": [], "env": {"MCP_SERVER_TRANSPORT": s.mcp_transport, "MCP_PORT": str(s.mcp_port), "DATA_DIR": str(s.data_dir)}}
 
 @app.put("/api/settings", dependencies=[Depends(require_session)])
@@ -123,7 +137,7 @@ def put_settings_api(body: dict):
 @app.post("/api/password", dependencies=[Depends(require_session)])
 def change_password(body: dict):
     s = get_settings(); cur, new = body.get("current_password"), body.get("new_password")
-    if not isinstance(cur, str) or not isinstance(new, str) or len(new) < 6: raise HTTPException(400, {"error": "invalid_password"})
+    if not isinstance(cur, str) or not isinstance(new, str) or len(new) < s.min_password_length: raise HTTPException(400, {"error": "invalid_password"})
     if not check_password(cur, s.data_dir): raise HTTPException(401, {"error": "unauthorized"})
     db.set_setting(s.data_dir, "admin_password_hash", password_hash(new)); return {"status": "ok"}
 
@@ -141,7 +155,7 @@ async def upload_avatar(file: UploadFile = File(...)):
     s = get_settings()
     if file.content_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}: raise HTTPException(400, {"error": "invalid_image_type"})
     data = await file.read()
-    if not data or len(data) > 1024*1024: raise HTTPException(400, {"error": "invalid_image_size"})
+    if not data or len(data) > s.max_avatar_bytes: raise HTTPException(400, {"error": "invalid_image_size"})
     ext = ".png" if file.content_type == "image/png" else ".jpg" if file.content_type == "image/jpeg" else file.content_type.split("/")[-1]
     if ext not in {".png", ".jpg", ".webp", ".gif"}: ext = ".png"
     for old in ("avatar.png", "avatar.jpg", "avatar.webp", "avatar.gif"):
@@ -154,7 +168,7 @@ def _serialize(row: dict) -> dict:
     try:
         if row.get("started_at") and row.get("ended_at"): dur = int((datetime.fromisoformat(row["ended_at"]) - datetime.fromisoformat(row["started_at"])).total_seconds())
     except Exception: pass
-    return {"id": row["id"], "title": row.get("title"), "provider": row["provider"], "url": row["url"], "status": row["status"], "started_at": row.get("started_at"), "ended_at": row.get("ended_at"), "created_at": row["created_at"], "updated_at": row["updated_at"], "duration_seconds": dur, "error_message": row.get("error_message")}
+    return {"id": row["id"], "title": row["title"], "provider": row["provider"], "url": row["url"], "status": row["status"], "started_at": row["started_at"], "ended_at": row["ended_at"], "created_at": row["created_at"], "updated_at": row["updated_at"], "duration_seconds": dur, "error_message": row.get("error_message")}
 
 @app.get("/api/meetings", dependencies=[Depends(require_session)])
 def list_meetings_api(): return {"meetings": [_serialize(r) for r in db.list_meetings(get_settings().data_dir)]}
