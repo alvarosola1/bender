@@ -7,13 +7,16 @@ set -euo pipefail
 CTID="${BENDER_CTID:-120}"
 HOSTNAME="${BENDER_HOSTNAME:-bender}"
 STORAGE="${BENDER_STORAGE:-local-lvm}"
-TEMPLATE="${BENDER_TEMPLATE:-local:var/lib/vz/template/cache/ubuntu-24.04-standard_24.04-2_amd64.tar.zst}"
+TEMPLATE="${BENDER_TEMPLATE:-local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst}"
 CORES="${BENDER_CORES:-2}"
 MEMORY="${BENDER_MEMORY:-2048}"
 SWAP="${BENDER_SWAP:-512}"
 DISK_GB="${BENDER_DISK_GB:-8}"
 BRIDGE="${BENDER_BRIDGE:-vmbr0}"
 REPO_URL="${BENDER_REPO_URL:-https://github.com/alvarosola1/bender.git}"
+if [[ -n "${BENDER_GIT_TOKEN:-}" && "$REPO_URL" =~ ^https://github.com/ ]]; then
+  REPO_URL="https://x-access-token:${BENDER_GIT_TOKEN}@${REPO_URL#https://github.com/}"
+fi
 INSTALL_DIR="/opt/bender"
 ENV_FILE="${BENDER_ENV_FILE:-}"
 
@@ -41,7 +44,7 @@ Subcomandos:
 
 Variables: BENDER_CTID (120), BENDER_HOSTNAME (bender), BENDER_STORAGE (local-lvm),
 BENDER_CORES (2), BENDER_MEMORY (2048), BENDER_SWAP (512), BENDER_DISK_GB (8),
-BENDER_BRIDGE (vmbr0), BENDER_REPO_URL.
+BENDER_BRIDGE (vmbr0), BENDER_REPO_URL, BENDER_GIT_TOKEN (si el repo es privado).
 EOF
 }
 

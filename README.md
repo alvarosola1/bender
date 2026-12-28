@@ -43,7 +43,8 @@ cd bender
 ```
 
 Por defecto crea el CT 120 (`bender`, Ubuntu 24.04, `local-lvm`, DHCP en
-`vmbr0`, `onboot=1`, `features=nesting=1`). Se puede cambiar con
+`vmbr0`, `onboot=1`, `features=nesting=1`). Si el repo es privado, exporta
+`BENDER_GIT_TOKEN` antes de ejecutar el script. Se puede cambiar con
 `BENDER_CTID`, `BENDER_HOSTNAME`, `BENDER_STORAGE`, `BENDER_CORES`,
 `BENDER_MEMORY`, `BENDER_SWAP`, `BENDER_DISK_GB` o pasando un `.env` propio:
 `./scripts/bender-pct.sh deploy --env ./mi.env`.
