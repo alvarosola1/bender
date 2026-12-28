@@ -1,4 +1,4 @@
-"""Acceso SQLite: esquema exacto de docs/CONTRACTS.md."""
+"""Acceso SQLite: esquema exacto de docs/CONTRACTS.md + tabla de ajustes."""
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -26,8 +26,6 @@ CREATE TABLE IF NOT EXISTS meetings (
 );
 CREATE INDEX IF NOT EXISTS idx_meetings_created_at ON meetings (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_meetings_status ON meetings (status);
--- Tabla añadida por el pipeline (t_8f5045b0): una fila por meeting, sin duplicados.
--- meetings.status se mantiene según CONTRACTS.md; el detalle de pasos vive aquí.
 CREATE TABLE IF NOT EXISTS pipeline_jobs (
     meeting_id INTEGER PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
     status TEXT NOT NULL DEFAULT 'recorded'
@@ -36,6 +34,10 @@ CREATE TABLE IF NOT EXISTS pipeline_jobs (
     last_error TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 """
 
@@ -91,6 +93,13 @@ def get_meeting(data_dir: Path, meeting_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def list_meetings(data_dir: Path, limit: int = 100) -> list[dict]:
+    with _connect(data_dir) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT * FROM meetings ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
 def set_job(data_dir: Path, meeting_id: int, status: str, last_error: str | None = None, *, increment: bool = False) -> None:
     ts = now_iso()
     with _connect(data_dir) as conn:
@@ -108,3 +117,19 @@ def get_job(data_dir: Path, meeting_id: int) -> dict | None:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM pipeline_jobs WHERE meeting_id = ?", (meeting_id,)).fetchone()
     return dict(row) if row else None
+
+
+def get_settings_map(data_dir: Path) -> dict[str, str]:
+    with _connect(data_dir) as conn:
+        return {k: v for k, v in conn.execute("SELECT key, value FROM settings").fetchall()}
+
+
+def set_setting(data_dir: Path, key: str, value: str) -> None:
+    with _connect(data_dir) as conn:
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+def set_settings(data_dir: Path, pairs: dict[str, str]) -> None:
+    with _connect(data_dir) as conn:
+        for k, v in pairs.items():
+            conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
