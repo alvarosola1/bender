@@ -1,1 +1,18 @@
-PLACEHOLDER
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bender</title><link rel="stylesheet" href="/static/style.css"></head>
+<body><div class="container"><header><strong>Bender</strong><nav><a href="#" data-view="home">Nueva reunión</a><a href="#" data-view="history">Histórico</a><a href="#" data-view="settings">Configuración</a></nav><form method="post" action="/logout"><button class="ghost" type="submit">Salir</button></form></header>
+<main id="app"><p>Cargando…</p></main></div>
+<script>
+const $=s=>document.querySelector(s);
+async function api(p,o={}){const r=await fetch(p,{headers:{'Content-Type':'application/json'},...o});if(r.status===401){location.href='/login';throw new Error('sesion')}return r}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function fmtDate(s){if(!s)return '—';try{return new Date(s).toLocaleString('es-ES')}catch{return s}}
+function fmtDur(s){if(s==null)return '—';const m=Math.floor(s/60),sec=s%60;return m>0?`${m} min ${sec} s`:`${sec} s`}
+function provLabel(p){return p==='meet'?'Google Meet':p==='teams'?'Microsoft Teams':p}
+async function loadAvatar(){const i=$('#avatar');if(i){try{const r=await fetch('/api/avatar');if(r.ok){const b=await r.blob();i.src=URL.createObjectURL(b)}}catch{}}}
+async function renderHome(){ $('#app').innerHTML=`<h1>Nueva reunión</h1><p class="muted">Pega el enlace y Bender entrará a grabar.</p><section class="card"><img id="avatar" alt="Avatar" width="96" height="96"><form id="jobForm"><label>Enlace</label><input id="url" type="url" required><button class="primary" type="submit">Unirme</button></form></section>`; loadAvatar(); $('#jobForm').addEventListener('submit',async e=>{e.preventDefault();const r=await api('/api/jobs',{method:'POST',body:JSON.stringify({url:$('#url').value})}); if(r.ok){const d=await r.json(); alert('Reunión creada: '+d.id)}}); }
+async function renderHistory(){ $('#app').innerHTML='<h1>Histórico</h1><p class="muted">Usa Configuración para ver el MCP.</p>'; }
+async function renderMcp(){ try{const r=await api('/api/mcp-info'); const info=await r.json(); const snippet=JSON.stringify({mcpServers:{bender:{command:'bender-mcp',args:[],env:{DATA_DIR:info.env.DATA_DIR,MCP_SERVER_TRANSPORT:'stdio'}}}},null,2); const el=document.getElementById('mcpSection'); if(el) el.innerHTML=`<h2>MCP</h2><p>Transporte: ${esc(info.transport)} · Puerto: ${info.port}</p><pre>${esc(snippet)}</pre>`; }catch(e){ const el=document.getElementById('mcpSection'); if(el) el.innerHTML='<h2>MCP</h2><p>No se pudo cargar.</p>'; } }
+async function renderSettings(){ $('#app').innerHTML='<h1>Configuración</h1><section class="card"><div id="mcpSection"></div></section>'; renderMcp(); }
+document.querySelectorAll('[data-view]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault(); const v=a.dataset.view; if(v==='home')renderHome(); if(v==='history')renderHistory(); if(v==='settings')renderSettings();}));
+renderHome();
+</script></body></html>
