@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "bender"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["playwright>=1.40"]
+dependencies = ["playwright>=1.40", "httpx>=0.27", "fastapi>=0.110", "uvicorn>=0.29"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
