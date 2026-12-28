@@ -2,7 +2,8 @@ FROM python:3.12-slim-bookworm AS builder
 ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1
 COPY pyproject.toml README.md ./
 COPY app ./app
-RUN pip install --prefix=/install . \
+RUN pip install --no-cache-dir setuptools wheel \
+    && pip install --no-cache-dir --no-build-isolation --prefix=/install . \
     && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright playwright install chromium || true
 
 FROM python:3.12-slim-bookworm
