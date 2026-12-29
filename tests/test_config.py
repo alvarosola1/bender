@@ -46,3 +46,18 @@ def test_guardado_invalido_no_persiste(monkeypatch, tmp_path):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     coerced, errors = cl.save_overrides({"PORT": 0}, tmp_path)
     assert errors and coerced == {}
+
+def test_expand_env_value(monkeypatch):
+    monkeypatch.setenv("MI_VAR", "hola")
+    assert cl._expand_env_value("sin variables") == "sin variables"
+    assert cl._expand_env_value("${MI_VAR}") == "hola"
+    assert cl._expand_env_value("${OTRA:-default}") == "default"
+    assert cl._expand_env_value("${MI_VAR:-otro}") == "hola"
+    assert cl._expand_env_value("a${MI_VAR}b${OTRA:-c}d") == "a" + "hola" + "b" + "c" + "d"
+    assert cl._expand_env_value("${SOLO:-}") == ""
+
+def test_check_password_expande_env_literal(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ADMIN_PASSWORD", "${BENDER_ADMIN_PASSWORD:-xsz123}")
+    assert cl.check_password("xsz123", tmp_path) is True
+    assert cl.check_password("wrong", tmp_path) is False

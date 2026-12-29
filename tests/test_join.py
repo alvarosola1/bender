@@ -64,3 +64,39 @@ def test_api_jobs_requires_login():
     os.environ["DATA_DIR"] = tempfile.mkdtemp()
     c = TestClient(app, follow_redirects=False)
     assert c.post("/api/jobs", json={"url": "https://meet.google.com/abc-defg-hij"}).status_code == 401
+
+
+# --- _wait_for_end: espera del fin de la llamada (worker) ---
+import asyncio
+
+from app.worker import _wait_for_end
+
+
+class _MarkerPage:
+    def __init__(self): self.calls = 0
+    def is_closed(self): return False
+    async def content(self):
+        self.calls += 1
+        return "<html>Call has ended</html>" if self.calls >= 2 else "<html>in call</html>"
+
+
+class _FailingPage:
+    def is_closed(self): return False
+    async def content(self): raise RuntimeError("boom")
+
+
+class _AlivePage:
+    def is_closed(self): return False
+    async def content(self): return "<html>in call</html>"
+
+
+def test_wait_for_end_detecta_marcar():
+    assert asyncio.run(_wait_for_end(_MarkerPage(), timeout_seconds=10, poll_seconds=0.01)) is True
+
+
+def test_wait_for_end_grace_agotada_da_por_terminada():
+    assert asyncio.run(_wait_for_end(_FailingPage(), timeout_seconds=10, poll_seconds=0.01, grace_seconds=0.05)) is True
+
+
+def test_wait_for_end_timeout_sin_marcar():
+    assert asyncio.run(_wait_for_end(_AlivePage(), timeout_seconds=0.05, poll_seconds=0.01, grace_seconds=0)) is False
