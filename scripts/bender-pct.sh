@@ -46,6 +46,10 @@ DATA_DIR_HOST=${BENDER_DATA_DIR:-/opt/bender-data}   # en el host PVE
 DATA_DIR_CT="/opt/bender/data"                          # dentro del CT
 INSTALL_DIR="/opt/bender"
 ENV_FILE=${BENDER_ENV_FILE:-}
+RECONFIGURE=0
+# Host de Whisper: si ya resuelve (p.ej. idempia.es), las URLs por defecto son
+# válidas y el script evita repetir el asistente interactivo en re-deploys.
+WHISPER_HOST="${BENDER_WHISPER_HOST:-whisper.idempia.es}"
 
 # Colores (estilo community-scripts)
 if [[ -t 1 ]]; then
@@ -124,16 +128,19 @@ ct_ip() {
 # ----------------------------------------------------------------------------
 write_env() {
   local out="$1"
+  # Nota: ${BENDER_*:-default} se expande AQUÍ (generación), no dentro del CT:
+  # systemd EnvironmentFile no expande variables, así que el .env debe
+  # contener valores concretos.
   cat > "$out" <<EOF
-ADMIN_USER=\${BENDER_ADMIN_USER:-admin}
-ADMIN_PASSWORD=\${BENDER_ADMIN_PASSWORD:-$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16)}
-WHISPER_URL=\${BENDER_WHISPER_URL:-http://192.168.18.33:8001}
-WHISPER_MODEL=\${BENDER_WHISPER_MODEL:-Systran/faster-whisper-large-v3}
-WHISPER_API_KEY=\${BENDER_WHISPER_API_KEY:-}
+ADMIN_USER=${BENDER_ADMIN_USER:-admin}
+ADMIN_PASSWORD=${BENDER_ADMIN_PASSWORD:-$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16)}
+WHISPER_URL=${BENDER_WHISPER_URL:-http://192.168.18.33:8001}
+WHISPER_MODEL=${BENDER_WHISPER_MODEL:-Systran/faster-whisper-large-v3}
+WHISPER_API_KEY=${BENDER_WHISPER_API_KEY:-}
 WHISPER_LANGUAGE=auto
-LLM_BASE_URL=\${BENDER_LLM_BASE_URL:-http://192.168.18.33:8090/v1}
-LLM_MODEL=\${BENDER_LLM_MODEL:-qwen4}
-LLM_API_KEY=\${BENDER_LLM_API_KEY:-}
+LLM_BASE_URL=${BENDER_LLM_BASE_URL:-http://192.168.18.33:8090/v1}
+LLM_MODEL=${BENDER_LLM_MODEL:-qwen4}
+LLM_API_KEY=${BENDER_LLM_API_KEY:-}
 BOT_DISPLAY_NAME=Bender
 BOT_AVATAR_PATH=
 DATA_DIR=$DATA_DIR_CT
@@ -144,7 +151,7 @@ DEFAULT_PROVIDER=meet
 PORT=8000
 MCP_SERVER_TRANSPORT=http
 MCP_PORT=8001
-MCP_AUTH_TOKEN=\${BENDER_MCP_AUTH_TOKEN:-$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)}
+MCP_AUTH_TOKEN=${BENDER_MCP_AUTH_TOKEN:-$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)}
 MCP_HOST=0.0.0.0
 TZ=Europe/Madrid
 LLM_TEMPERATURE=0.2
@@ -153,6 +160,78 @@ WHISPER_CHUNK_SECONDS=1500
 MAX_MEETING_MINUTES=240
 PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 EOF
+}
+
+# Normaliza un .env cuyo valor es literal ${VAR} o ${VAR:-default}
+# (sintaxis de expansión que systemd EnvironmentFile NO interpreta):
+# sustituye cada valor por su default. Solo toca líneas con ese patrón.
+normalize_env_file() {
+  local f="$1"
+  sed -E -i \
+    -e 's/^([A-Za-z_][A-Za-z0-9_]*)=\$\{[A-Za-z_][A-Za-z0-9_]*:-\}$/\1=/' \
+    -e 's/^([A-Za-z_][A-Za-z0-9_]*)=\$\{[A-Za-z_][A-Za-z0-9_]*:-[^}]*\}$/\1=\2/' \
+    -e 's/^([A-Za-z_][A-Za-z0-9_]*)=\$\{[A-Za-z_][A-Za-z0-9_]*\}$/\1=/' \
+    "$f"
+}
+
+# ----------------------------------------------------------------------------
+# Configuración interactiva (asistente de primera instalación)
+#
+# Pide por consola los valores principales mostrando el default entre
+# corchetes: Enter lo conserva, cualquier texto lo sustituye. Se salta con
+# --env FILE, -y (no interactivo) o cuando el .env del CT ya es bueno y el host
+# de Whisper resuelve (re-deploy típico). --reconfigure lo fuerza.
+# ----------------------------------------------------------------------------
+ask_var() { # ask_var PROMPT DEFAULT CLAVE_BENDER  (Enter conserva el default)
+  local __prompt="$1" __def="$2" __var="$3" __resp=""
+  if [[ -n "${!__var:-}" ]]; then
+    __def="${!__var}"                     # BENDER_* del entorno manda como default
+  fi
+  local __shown="$__def"
+  [[ -z "$__shown" ]] && __shown="(vacío)"
+  if [[ -t 0 ]]; then
+    read -r -p "    ${__prompt} [${__shown}]: " __resp || __resp=""
+  fi
+  printf -v "$__var" '%s' "${__resp:-$__def}"
+  export "$__var"
+}
+
+load_env_defaults() { # carga un .env (ya normalizado) como defaults del asistente
+  local f="$1" k v
+  while IFS='=' read -r k v; do
+    [[ "$k" =~ ^[A-Z_]+$ ]] || continue
+    case "$k" in
+      ADMIN_USER|ADMIN_PASSWORD|WHISPER_URL|WHISPER_MODEL|WHISPER_API_KEY|LLM_BASE_URL|LLM_MODEL|LLM_API_KEY|MCP_AUTH_TOKEN)
+        [[ -z "${!k:-}" ]] && export "BENDER_${k}=$v" ;;
+    esac
+  done < "$f"
+}
+
+prompt_first_config() {
+  msg_info "Configuración inicial de Bender (Enter = valor entre corchetes):"
+  ask_var "Usuario admin"              "admin"                                  BENDER_ADMIN_USER
+  ask_var "Password admin"             "$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16)" BENDER_ADMIN_PASSWORD
+  ask_var "URL del servidor Whisper"   "http://${WHISPER_HOST}:8001"            BENDER_WHISPER_URL
+  ask_var "Modelo Whisper"             "Systran/faster-whisper-large-v3"        BENDER_WHISPER_MODEL
+  ask_var "API key Whisper (opcional)" ""                                       BENDER_WHISPER_API_KEY
+  ask_var "URL base del LLM (OpenAI-compatible)" "http://192.168.18.33:8090/v1" BENDER_LLM_BASE_URL
+  ask_var "Modelo LLM"                 "qwen4"                                  BENDER_LLM_MODEL
+  ask_var "API key del LLM (opcional)" ""                                       BENDER_LLM_API_KEY
+  ask_var "Token del servidor MCP"     "$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)" BENDER_MCP_AUTH_TOKEN
+  msg_ok "Configuración lista"
+}
+
+want_interactive_env() {
+  # 1) sin --env explícito  2) sin -y  3) TTY  4) --reconfigure fuerza
+  [[ -n "$ENV_FILE" ]] && return 1
+  [[ "$FORCE" == "1" ]] && return 1
+  [[ ! -t 0 ]] && return 1
+  [[ "$RECONFIGURE" == "1" ]] && return 0
+  # Re-deploy con .env bueno y Whisper resolviendo: no molestar
+  if [[ "$KEEP_ENV" == "1" ]] && getent hosts "$WHISPER_HOST" >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
 }
 
 # ----------------------------------------------------------------------------
@@ -167,6 +246,10 @@ do_create() {
   local tmpl
   tmpl="$(find_template)"
   mkdir -p "$DATA_DIR_HOST"
+  # El servicio corre como bender (uid 10001); en LXC no privilegiado el uid
+  # 10001 del CT == uid 10001 del host, así que el chown se hace AQUÍ (en el
+  # punto de montaje del bind mount no se puede chown desde dentro del CT).
+  chown -R 10001:10001 "$DATA_DIR_HOST"
   msg_info "Creando CT $CTID desde $tmpl…"
   pct create "$CTID" "$tmpl" \
     -hostname "$HOSTNAME" \
@@ -183,12 +266,66 @@ do_create() {
   msg_ok "CT $CTID creado (mp0: $DATA_DIR_HOST -> $DATA_DIR_CT)"
 }
 
+# Pide los valores de configuración al usuario (solo si hay terminal y no -y).
+# Si una variable BENDER_* ya viene definida, se respeta sin preguntar.
+# Pulsa Enter para aceptar el valor por defecto mostrado.
+prompt_config() {
+  [[ -t 0 && "${FORCE:-0}" != "1" ]] || return 0
+  [[ -n "${ENV_FILE:-}" ]] && return 0
+  if pct exec "$CTID" -- test -f "$INSTALL_DIR/.env" 2>/dev/null; then
+    return 0
+  fi
+  echo
+  msg_info "Configuración inicial (pulsa Enter para aceptar el valor por defecto):"
+  local gen_pw gen_tok ans
+  gen_pw="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16)"
+  gen_tok="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)"
+  if [[ -z "${BENDER_ADMIN_USER:-}" ]]; then
+    read -r -p "  Usuario admin [admin]: " ans || true
+    BENDER_ADMIN_USER="${ans:-admin}"
+  fi
+  if [[ -z "${BENDER_ADMIN_PASSWORD:-}" ]]; then
+    read -r -s -p "  Contraseña admin [$gen_pw]: " ans || true; echo
+    BENDER_ADMIN_PASSWORD="${ans:-$gen_pw}"
+  fi
+  if [[ -z "${BENDER_WHISPER_URL:-}" ]]; then
+    read -r -p "  URL de Whisper [http://192.168.18.33:8001]: " ans || true
+    BENDER_WHISPER_URL="${ans:-http://192.168.18.33:8001}"
+  fi
+  if [[ -z "${BENDER_WHISPER_MODEL:-}" ]]; then
+    read -r -p "  Modelo Whisper [Systran/faster-whisper-large-v3]: " ans || true
+    BENDER_WHISPER_MODEL="${ans:-Systran/faster-whisper-large-v3}"
+  fi
+  if [[ -z "${BENDER_LLM_BASE_URL:-}" ]]; then
+    read -r -p "  URL base del LLM [http://192.168.18.33:8090/v1]: " ans || true
+    BENDER_LLM_BASE_URL="${ans:-http://192.168.18.33:8090/v1}"
+  fi
+  if [[ -z "${BENDER_LLM_MODEL:-}" ]]; then
+    read -r -p "  Modelo LLM [qwen4]: " ans || true
+    BENDER_LLM_MODEL="${ans:-qwen4}"
+  fi
+  if [[ -z "${BENDER_MCP_AUTH_TOKEN:-}" ]]; then
+    read -r -p "  Token MCP [$gen_tok]: " ans || true
+    BENDER_MCP_AUTH_TOKEN="${ans:-$gen_tok}"
+  fi
+  export BENDER_ADMIN_USER BENDER_ADMIN_PASSWORD BENDER_WHISPER_URL \
+         BENDER_WHISPER_MODEL BENDER_LLM_BASE_URL BENDER_LLM_MODEL BENDER_MCP_AUTH_TOKEN
+}
+
 # ----------------------------------------------------------------------------
 # deploy: instalador NATIVO ejecutado dentro del CT (sin Docker)
 # ----------------------------------------------------------------------------
 do_deploy() {
   need_root; need_pct
   ensure_running
+  prompt_config
+
+  # Permisos del data dir (lado HOST): el servicio corre como bender
+  # (uid 10001) y en un LXC no privilegiado uid 10001 del CT == uid 10001
+  # del host. Sin esto, SQLite no puede crear bender.db dentro del bind
+  # mount (root:root) y API/UI revientan con "unable to open database file".
+  mkdir -p "$DATA_DIR_HOST"
+  chown -R 10001:10001 "$DATA_DIR_HOST"
 
   # .env: propio o generado
   local env_src=""
@@ -208,6 +345,19 @@ do_deploy() {
   if [[ -z "$ENV_FILE" ]] && pct exec "$CTID" -- test -f "$INSTALL_DIR/.env" 2>/dev/null; then
     keep_env=1
     msg_info ".env existente en el CT: se conserva (usa --env FILE para forotar)"
+    # Self-heal: un .env escrito por un helper antiguo contiene literales
+    # ${VAR:-default} que systemd EnvironmentFile no expande (login con el
+    # literal, URLs rotas…) → se normaliza a valores concretos.
+    local tmp_env
+    tmp_env="$(mktemp)"
+    pct exec "$CTID" -- cat "$INSTALL_DIR/.env" > "$tmp_env"
+    if grep -qE '^[A-Za-z_][A-Za-z0-9_]*=\$\{' "$tmp_env"; then
+      msg_info ".env con variables sin expandir: normalizando a valores concretos…"
+      normalize_env_file "$tmp_env"
+      pct push "$CTID" "$tmp_env" "$INSTALL_DIR/.env" --perms 640
+      msg_ok ".env normalizado (mismos valores, ya sin \${…})"
+    fi
+    rm -f "$tmp_env"
   fi
 
   msg_info "Instalando dependencias del sistema en el CT…"
