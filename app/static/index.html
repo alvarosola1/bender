@@ -75,7 +75,7 @@ document.addEventListener('click',e=>{const a=e.target.closest('[data-nav]');if(
 $('#themeBtn')?.addEventListener('click',()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=next;try{localStorage.setItem('bender-theme',next)}catch(e){}toast('Tema cambiado a '+(next==='light'?'claro':'oscuro'));});
 function showLoading(title){$('#main').innerHTML=`<h1>${esc(title)}</h1><div class="skeleton" style="height:8rem"></div><p class="muted">Cargando…</p>`;}
 function showError(title,msg,retryRoute){$('#main').innerHTML=`<h1>${esc(title)}</h1><div class="card"><p class="error" role="alert">${esc(msg)}</p><button class="btn btn-primary" type="button" onclick="navigate('${retryRoute||'dashboard'}')">Reintentar</button></div>`;}
-function isValidJoinUrl(v){return /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{4}$/i.test(v)||/^https:\/\/teams\.microsoft\.com\//i.test(v)&&!v.endsWith('teams.microsoft.com/');}
+function isValidJoinUrl(v){return /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(v)||/^https:\/\/teams\.microsoft\.com\//i.test(v)&&!v.endsWith('teams.microsoft.com/');}
 async function renderDashboard(){
   showLoading('Panel');
   let healthOk=false; try{const r=await fetch('/healthz');healthOk=r.ok;}catch(e){}
