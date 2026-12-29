@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -166,6 +167,29 @@ class Settings:
     bender_config_file: str = ""
 
 
+_ENV_VALUE_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _expand_env_value(raw: str) -> str:
+    """Expande patrones ``${VAR}`` / ``${VAR:-default}`` en un valor de entorno.
+
+    Defensivo: si un ``.env`` se escribe con la sintaxis de expansión sin
+    expandir (p. ej. generado por un helper que la escapa y systemd
+    ``EnvironmentFile`` la toma literal), el valor vuelve a su forma útil.
+    """
+    if "${" not in raw:
+        return raw
+
+    def sub(match: re.Match) -> str:
+        var, default = match.group(1), match.group(2)
+        env_val = os.environ.get(var)
+        if env_val is not None:
+            return env_val
+        return default if default is not None else ""
+
+    return _ENV_VALUE_RE.sub(sub, raw)
+
+
 def _resolve_raw(data_dir_hint: Path) -> tuple[dict, dict]:
     values: dict = {}
     sources: dict[str, str] = {}
@@ -180,7 +204,7 @@ def _resolve_raw(data_dir_hint: Path) -> tuple[dict, dict]:
                 values[key] = v; sources[key] = "file"
     for field in SCHEMA:
         if field.key in os.environ:
-            v, err = _parse_value(field, os.environ[field.key])
+            v, err = _parse_value(field, _expand_env_value(os.environ[field.key]))
             if not err:
                 values[field.key] = v; sources[field.key] = "env"
     return values, sources
@@ -218,7 +242,8 @@ def check_password(password: str, data_dir: Path) -> bool:
     overrides = _load_overrides(Path(data_dir))
     if overrides.get("admin_password_hash"):
         return overrides["admin_password_hash"] == password_hash(password)
-    return bool(password) and password == (os.getenv("ADMIN_PASSWORD") or "")
+    expected = _expand_env_value(os.getenv("ADMIN_PASSWORD") or "")
+    return bool(password) and password == expected
 
 
 def load_effective() -> list[dict]:
