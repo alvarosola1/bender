@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .config_schema import FIELDS_BY_KEY, SCHEMA, ConfigField
+from .paths import db_path, resolve_data_dir
 
 log = logging.getLogger("bender.config")
 
@@ -119,7 +120,8 @@ def _load_file_values(data_dir: Path) -> dict:
 
 def _load_overrides(data_dir: Path) -> dict[str, str]:
     try:
-        db_file = Path(data_dir) / "bender.db"
+        resolved = resolve_data_dir(data_dir)
+        db_file = resolved / "bender.db"
         if not db_file.exists():
             return {}
         with sqlite3.connect(db_file) as conn:
@@ -211,7 +213,7 @@ def _resolve_raw(data_dir_hint: Path) -> tuple[dict, dict]:
 
 
 def get_settings() -> Settings:
-    hint = Path(os.getenv("DATA_DIR", "/data"))
+    hint = resolve_data_dir()
     values, _ = _resolve_raw(hint)
     overrides = _load_overrides(hint)
     merged = dict(values)
@@ -230,7 +232,7 @@ def get_settings() -> Settings:
         kwargs["bot_avatar_path"] = default_avatar if default_avatar.exists() else None
     else:
         kwargs["bot_avatar_path"] = Path(kwargs["bot_avatar_path"])
-    kwargs["data_dir"] = Path(kwargs.get("data_dir", "/data"))
+    kwargs["data_dir"] = resolve_data_dir(kwargs.get("data_dir", "/data"))
     return Settings(**kwargs)
 
 
@@ -247,7 +249,7 @@ def check_password(password: str, data_dir: Path) -> bool:
 
 
 def load_effective() -> list[dict]:
-    hint = Path(os.getenv("DATA_DIR", "/data"))
+    hint = resolve_data_dir()
     values, sources = _resolve_raw(hint)
     overrides = _load_overrides(hint)
     out: list[dict] = []
@@ -285,9 +287,7 @@ def save_overrides(values: dict, data_dir: Path) -> tuple[dict, list[str]]:
         elif isinstance(v, bool): pairs[key] = "true" if v else "false"
         else: pairs[key] = str(v)
     if pairs:
-        import sqlite3 as _s
-        Path(data_dir).mkdir(parents=True, exist_ok=True)
-        with _s.connect(Path(data_dir) / "bender.db") as conn:
+        with sqlite3.connect(db_path(data_dir)) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             for k, v in pairs.items():
                 conn.execute("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
