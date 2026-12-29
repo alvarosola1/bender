@@ -221,7 +221,7 @@ apt-get install -y -qq --no-install-recommends \
   libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
   libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
   libasound2t64 libpango-1.0-0 libcairo2 libatspi2.0-0 libx11-6 libxcb1 \
-  libxext6 libxi6 libxtst6 libxshmfence1 libxkbfile1 >/dev/null
+  libxext6 libxi6 libxtst6 libxshmfence1 libxkbfile1 libatomic1 >/dev/null
 # Usuario de servicio (mismo uid que la imagen Docker original)
 id -u bender >/dev/null 2>&1 || useradd --system --create-home --uid 10001 --shell /usr/sbin/nologin bender
 INSTALL_EOF
@@ -255,8 +255,8 @@ INSTALL_EOF
   msg_info "Instalando Chromium de Playwright (uniéndose a reuniones)…"
   pct exec "$CTID" -- bash -c "
     export PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-    $INSTALL_DIR/.venv/bin/python -m playwright install chromium >/dev/null 2>&1 \
-      || $INSTALL_DIR/.venv/bin/python -m playwright install chromium
+    $INSTALL_DIR/.venv/bin/python -m playwright install --with-deps chromium >/dev/null 2>&1 \
+      || $INSTALL_DIR/.venv/bin/python -m playwright install --with-deps chromium
   "
 
   # .env dentro del CT (salvo que se conserve el existente)
