@@ -151,6 +151,24 @@ def meeting_detail(id: int) -> str:
     """Detalle (metadatos y resumen) de una reunión por id."""
     return json.dumps(get_meeting(id), ensure_ascii=False, default=str)
 
+
+def _http_app():
+    """App Starlette del transporte streamable-HTTP, compatible entre versiones.
+
+    El SDK ``mcp`` renombró/movió el método entre versiones (``http_app`` en
+    versiones antiguas, ``streamable_http_app`` en las actuales); se prueba
+    ambos para no depender de una versión concreta.
+    """
+    for name in ("http_app", "streamable_http_app"):
+        fn = getattr(mcp, name, None)
+        if callable(fn):
+            try:
+                return fn()
+            except TypeError:
+                return fn(path="/mcp")
+    raise RuntimeError("el SDK mcp instalado no expone app HTTP (se requiere mcp>=1.8)")
+
+
 def main() -> None:
     import uvicorn
     from starlette.middleware.base import BaseHTTPMiddleware
@@ -166,7 +184,7 @@ def main() -> None:
                     if request.url.path == "/healthz": return await call_next(request)
                     if request.headers.get("authorization") != f"Bearer {token}": return JSONResponse({"error": "unauthorized"}, status_code=401)
                     return await call_next(request)
-            uvicorn.run(_Auth(mcp.http_app()), host="0.0.0.0", port=int(os.getenv("MCP_PORT", "8001")))
+            uvicorn.run(_Auth(_http_app()), host="0.0.0.0", port=int(os.getenv("MCP_PORT", "8001")))
         else:
             mcp.settings.port = int(os.getenv("MCP_PORT", "8001"))
             mcp.run(transport="streamable-http")
