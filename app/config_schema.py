@@ -47,7 +47,7 @@ SCHEMA: tuple[ConfigField, ...] = (
     ConfigField("MCP_HOST", "mcp_host", "string", "localhost", "Host usado para construir la URL pública del servidor MCP.", "mcp", requires_restart=True, max_length=256),
     ConfigField("RECORD_CHUNK_SECONDS", "record_chunk_seconds", "int", 60, "Duración en segundos de los tramos de grabación.", "grabacion", min_value=5, max_value=600),
     ConfigField("ENTRY_DELAY_SECONDS", "entry_delay_seconds", "int", 2, "Espera en segundos antes y después de localizar el campo de nombre al entrar.", "grabacion", min_value=0, max_value=10),
-    ConfigField("END_CHECK_TIMEOUT_SECONDS", "end_check_timeout_seconds", "int", 30, "Tiempo máximo en segundos para esperar el fin de la llamada tras entrar.", "grabacion", min_value=1, max_value=120),
+    ConfigField("END_CHECK_TIMEOUT_SECONDS", "end_check_timeout_seconds", "int", 30, "Segundos de tolerancia a fallos transitorios al comprobar el fin de la llamada antes de dar la reunión por terminada.", "grabacion", min_value=1, max_value=120),
     ConfigField("END_POLL_SECONDS", "end_poll_seconds", "int", 5, "Intervalo en segundos de comprobación del fin de la llamada.", "grabacion", min_value=1, max_value=30),
     ConfigField("AUDIO_SINK", "audio_sink", "string", "bender_sink.monitor", "Fuente de audio PulseAudio usada para la grabación.", "grabacion", max_length=256, requires_restart=True),
     ConfigField("MAX_AVATAR_BYTES", "max_avatar_bytes", "int", 1048576, "Tamaño máximo admitido para la subida de avatar en bytes.", "acceso", min_value=1, max_value=10000000),
