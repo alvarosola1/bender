@@ -31,21 +31,21 @@
 set -euo pipefail
 
 APP="bender"
-CTID="${BENDER_CTID:-120}"
-HOSTNAME="${BENDER_HOSTNAME:-bender}"
-STORAGE="${BENDER_STORAGE:-local-lvm}"
-TEMPLATE="${BENDER_TEMPLATE:-}"
-CORES="${BENDER_CORES:-2}"
-MEMORY="${BENDER_MEMORY:-3072}"
-SWAP="${BENDER_SWAP:-512}"
-DISK_GB="${BENDER_DISK_GB:-8}"
-BRIDGE="${BENDER_BRIDGE:-vmbr0}"
-REPO_URL="${BENDER_REPO_URL:-https://github.com/alvarosola1/bender.git}"
-GIT_TOKEN="${BENDER_GIT_TOKEN:-}"
-DATA_DIR_HOST="${BENDER_DATA_DIR:-/opt/bender-data}"   # en el host PVE
+CTID=${BENDER_CTID:-120}
+HOSTNAME=${BENDER_HOSTNAME:-bender}
+STORAGE=${BENDER_STORAGE:-local-lvm}
+TEMPLATE=${BENDER_TEMPLATE:-}
+CORES=${BENDER_CORES:-2}
+MEMORY=${BENDER_MEMORY:-3072}
+SWAP=${BENDER_SWAP:-512}
+DISK_GB=${BENDER_DISK_GB:-8}
+BRIDGE=${BENDER_BRIDGE:-vmbr0}
+REPO_URL=${BENDER_REPO_URL:-https://github.com/alvarosola1/bender.git}
+GIT_TOKEN=${BENDER_GIT_TOKEN:-}
+DATA_DIR_HOST=${BENDER_DATA_DIR:-/opt/bender-data}   # en el host PVE
 DATA_DIR_CT="/opt/bender/data"                          # dentro del CT
 INSTALL_DIR="/opt/bender"
-ENV_FILE="${BENDER_ENV_FILE:-}"
+ENV_FILE=${BENDER_ENV_FILE:-}
 
 # Colores (estilo community-scripts)
 if [[ -t 1 ]]; then
