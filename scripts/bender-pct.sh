@@ -264,7 +264,14 @@ INSTALL_EOF
     pct push "$CTID" "$env_src" "$INSTALL_DIR/.env" --perms 640
   fi
   [[ -z "$ENV_FILE" ]] && rm -f "$env_src"
-  pct exec "$CTID" -- bash -c "chown root:bender $INSTALL_DIR/.env; chown -R bender:bender $INSTALL_DIR $DATA_DIR_CT"
+  pct exec "$CTID" -- bash -c "
+    set -e
+    chown root:bender $INSTALL_DIR/.env
+    # chown recursivo sin tocar el bind mount (punto de montaje ni contenido)
+    find $INSTALL_DIR -mindepth 1 ! -path '$DATA_DIR_CT' ! -path '$DATA_DIR_CT/*' -exec chown -h bender:bender {} +
+    # contenido del bind mount (sin cambiar el punto de montaje)
+    find $DATA_DIR_CT -mindepth 1 -exec chown -h bender:bender {} + 2>/dev/null || true
+  "
 
   # Unidades systemd (heredoc sin comillar: $INSTALL_DIR se expande en el host)
   msg_info "Configurando servicios systemd…"
