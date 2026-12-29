@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config_loader, db, pipeline
 from .config import check_password, get_settings, password_hash
+from .paths import db_path
 from .providers import detect_provider, is_valid_meeting_url
 
 log = logging.getLogger("bender")
@@ -57,6 +58,18 @@ def _valid_session(request: Request) -> bool:
 def require_session(request: Request):
     if not _valid_session(request):
         raise HTTPException(401, {"error": "unauthorized"})
+
+@app.on_event("startup")
+def _startup_check_db() -> None:
+    import sqlite3 as _s
+    try:
+        path = db_path()
+        with _s.connect(path) as conn:
+            conn.execute("SELECT 1")
+        log.info("startup: bender.db accesible en %s", path)
+    except Exception as exc:  # noqa: BLE001
+        log.error("startup: no se pudo abrir bender.db (cwd=%s, DATA_DIR=%r, BENDER_DATA_DIR=%r): %s", os.getcwd(), os.getenv("DATA_DIR"), os.getenv("BENDER_DATA_DIR"), exc)
+
 
 @app.get("/login")
 def login_page(request: Request):
@@ -101,7 +114,8 @@ def put_config(body: dict):
     s = get_settings()
     try:
         coerced, errors = config_loader.save_overrides(values, s.data_dir)
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001
+        log.error("save_overrides fallo (ruta=%s, cwd=%s, DATA_DIR=%r): %s", s.data_dir / "bender.db", os.getcwd(), os.getenv("DATA_DIR"), exc)
         return JSONResponse({"error": "data_dir_unwritable", "message": f"No se puede escribir en el directorio de datos: {exc}"}, status_code=500)
     if errors:
         return JSONResponse({"error": "invalid_config", "errors": errors}, status_code=400)
@@ -114,9 +128,13 @@ def delete_config(key: str):
     s = get_settings()
     import sqlite3 as _s
     storage_key = "admin_password_hash" if key == "ADMIN_PASSWORD" else key
-    with _s.connect(s.data_dir / "bender.db") as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        conn.execute("DELETE FROM settings WHERE key = ?", (storage_key,))
+    try:
+        with _s.connect(db_path(s.data_dir)) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute("DELETE FROM settings WHERE key = ?", (storage_key,))
+    except Exception as exc:  # noqa: BLE001
+        log.error("delete_config fallo (ruta=%s, cwd=%s, DATA_DIR=%r): %s", db_path(s.data_dir), os.getcwd(), os.getenv("DATA_DIR"), exc)
+        return JSONResponse({"error": "data_dir_unwritable", "message": f"No se puede escribir en el directorio de datos: {exc}"}, status_code=500)
     return {"status": "ok", "deleted": key}
 
 def _public_settings() -> dict:
