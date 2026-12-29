@@ -60,6 +60,20 @@ msg_warn() { echo "${C_WARN}[!]${C_RESET} $*"; }
 msg_error(){ echo "${C_ERR}[x]${C_RESET} $*" >&2; }
 die()      { msg_error "$*"; exit 1; }
 
+# ----------------------------------------------------------------------------
+# Banner (estilo community-scripts)
+# ----------------------------------------------------------------------------
+show_banner() {
+  echo
+  echo "${C_INFO}══════════════════════════════════════════════════════════════${C_RESET}"
+  echo "${C_INFO}   Bender — bot de reuniones · helper script Proxmox VE${C_RESET}"
+  echo "${C_INFO}   LXC nativo · venv Python · systemd · sin Docker${C_RESET}"
+  echo "${C_INFO}══════════════════════════════════════════════════════════════${C_RESET}"
+  echo "   CT: $CTID   host: $HOSTNAME   storage: $STORAGE"
+  echo "   repo: $REPO_URL"
+  echo
+}
+
 need_root() { [[ "$(id -u)" -eq 0 ]] || die "debe ejecutarse como root en el host Proxmox"; }
 need_pct()  { command -v pct >/dev/null || die "no se encontró 'pct' (¿estás en el host Proxmox?)"; }
 ct_exists() { pct status "$CTID" >/dev/null 2>&1; }
@@ -161,7 +175,7 @@ do_create() {
     -unprivileged 1 \
     -features nesting=1,keyctl=1 \
     -net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" \
-    -mp0 "$DATA_DIR_HOST,$DATA_DIR_CT" \
+    -mp0 "$DATA_DIR_HOST,mp=$DATA_DIR_CT" \
     -onboot 1 \
     -ostype ubuntu \
     -description "Bender - bot de reuniones (nativo, sin Docker)" \
@@ -189,6 +203,13 @@ do_deploy() {
   local mcp_transport
   mcp_transport="$(grep -E '^MCP_SERVER_TRANSPORT=' "$env_src" | cut -d= -f2 || echo http)"
 
+  # .env: conservar el existente en re-deploys (salvo --env explícito)
+  local keep_env=0
+  if [[ -z "$ENV_FILE" ]] && pct exec "$CTID" -- test -f "$INSTALL_DIR/.env" 2>/dev/null; then
+    keep_env=1
+    msg_info ".env existente en el CT: se conserva (usa --env FILE para forotar)"
+  fi
+
   msg_info "Instalando dependencias del sistema en el CT…"
   pct exec "$CTID" -- bash -s <<'INSTALL_EOF'
 set -e
@@ -213,10 +234,14 @@ INSTALL_EOF
     if [[ -d $INSTALL_DIR/.git ]]; then
       git -C $INSTALL_DIR fetch --depth 1 origin main && git -C $INSTALL_DIR reset --hard origin/main
     else
-      rm -rf $INSTALL_DIR
-      git clone --depth 1 '$auth_url' $INSTALL_DIR
+      tmpdir=\$(mktemp -d)
+      git clone --depth 1 '$auth_url' \$tmpdir/clone
+      # Vacía INSTALL_DIR sin tocar el bind mount 'data' (está ocupado)
+      find $INSTALL_DIR -mindepth 1 -maxdepth 1 ! -name data -exec rm -rf {} + 2>/dev/null || true
+      mkdir -p $INSTALL_DIR
+      cp -a \$tmpdir/clone/. $INSTALL_DIR/
+      rm -rf \$tmpdir
     fi
-    mkdir -p $DATA_DIR_CT
   "
 
   msg_info "Creando venv e instalando Bender…"
@@ -234,8 +259,10 @@ INSTALL_EOF
       || $INSTALL_DIR/.venv/bin/python -m playwright install chromium
   "
 
-  # .env dentro del CT
-  pct push "$CTID" "$env_src" "$INSTALL_DIR/.env" --perms 640
+  # .env dentro del CT (salvo que se conserve el existente)
+  if [[ "$keep_env" == "0" ]]; then
+    pct push "$CTID" "$env_src" "$INSTALL_DIR/.env" --perms 640
+  fi
   [[ -z "$ENV_FILE" ]] && rm -f "$env_src"
   pct exec "$CTID" -- bash -c "chown root:bender $INSTALL_DIR/.env; chown -R bender:bender $INSTALL_DIR $DATA_DIR_CT"
 
@@ -328,9 +355,10 @@ UNIT"
 # ----------------------------------------------------------------------------
 usage() {
   cat <<'EOF'
-Uso: bender-pct.sh <subcomando> [--env FILE]
+Uso: bender-pct.sh <subcomando> [--env FILE] [-y|--force]
 
   create     Crea el CT (con bind mount de datos) y despliega Bender nativo.
+  recreate   Destruye el CT (conserva los datos del host) y lo recrea + despliega.
   deploy     (Re)instala la app dentro del CT: código, venv, Chromium y systemd.
   start      Arranca el CT y los servicios.
   stop       Para los servicios y apaga el CT.
@@ -416,17 +444,45 @@ do_backup() {
 do_destroy() {
   need_root; need_pct
   ct_exists || die "el CT $CTID no existe"
-  read -r -p "¿Destruir el CT $CTID? Los datos de $DATA_DIR_HOST se conservan [y/N] " ans
-  [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelado"
+  if [[ "${FORCE:-0}" != "1" ]]; then
+    read -r -p "¿Destruir el CT $CTID? Los datos de $DATA_DIR_HOST se conservan [y/N] " ans
+    [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelado"
+  fi
   pct shutdown "$CTID" 2>/dev/null || true
   sleep 5
   pct destroy "$CTID" --purge 2>/dev/null || pct destroy "$CTID"
   msg_ok "CT $CTID destruido"
 }
 
+# ----------------------------------------------------------------------------
+# recreate: destruye el CT (conservando $DATA_DIR_HOST) y lo vuelve a crear
+# ----------------------------------------------------------------------------
+do_recreate() {
+  need_root; need_pct
+  if ct_exists; then
+    msg_warn "Recreando CT $CTID (los datos de $DATA_DIR_HOST se conservan)…"
+    do_destroy
+  fi
+  do_create
+  do_deploy
+}
+
+FORCE=0
+# Extraer flags comunes (--env FILE, -y/--force) de cualquier subcomando
+ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --env)        ENV_FILE="$2"; shift 2 ;;
+    -y|--force)   FORCE=1; shift ;;
+    *)            ARGS+=("$1"); shift ;;
+  esac
+done
+set -- "${ARGS[@]}"
+
 case "${1:-}" in
-  create)   do_create; do_deploy ;;
-  deploy)   shift; [[ "${1:-}" == "--env" ]] && ENV_FILE="$2"; do_deploy ;;
+  create)    show_banner; do_create; do_deploy ;;
+  recreate)  show_banner; do_recreate ;;
+  deploy)    show_banner; do_deploy ;;
   start)    do_start ;;
   stop)     do_stop ;;
   restart)  do_restart ;;
