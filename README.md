@@ -60,6 +60,7 @@ ejecuta el instalador dentro del CT vía `pct exec`. Bender corre **nativo**
 git clone https://github.com/alvarosola1/bender.git
 cd bender
 ./scripts/bender-pct.sh create   # crea el CT y despliega Bender (todo en uno)
+./scripts/bender-pct.sh recreate # recrea el CT (conserva datos) y despliega; -y salta la confirmación
 ./scripts/bender-pct.sh status   # estado del CT, servicios y healthz
 ./scripts/bender-pct.sh logs     # journal de Bender
 ./scripts/bender-pct.sh restart
