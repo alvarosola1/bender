@@ -33,7 +33,8 @@ def _sign(payload: str, secret: str) -> str:
     return hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 def _secret(data_dir: Path) -> str:
-    return hashlib.sha256((os.getenv("ADMIN_USER", "") + "|" + os.getenv("ADMIN_PASSWORD", "") + "|" + str(data_dir)).encode()).hexdigest()
+    password = config_loader._expand_env_value(os.getenv("ADMIN_PASSWORD", ""))
+    return hashlib.sha256((os.getenv("ADMIN_USER", "") + "|" + password + "|" + str(data_dir)).encode()).hexdigest()
 
 def _make_cookie(data_dir: Path) -> str:
     exp = int((datetime.now(UTC) + timedelta(seconds=COOKIE_MAX_AGE)).timestamp())
@@ -242,7 +243,10 @@ async def create_job(body: dict):
     async def _run(mid: int, u: str):
         proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.worker", str(mid), u, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         _processes[mid] = proc
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=300)
+        # El worker permanece en la reunión hasta max_meeting_minutes (o hasta
+        # que la llamada termine); el seguimiento no debe cortarlo antes.
+        wait_s = max(300, s.max_meeting_minutes * 60 + 600)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=wait_s)
         _processes.pop(mid, None)
         if out: log.info(out.decode(errors="replace")[:2000])
     asyncio.create_task(_run(meeting_id, url.strip())); return JSONResponse({"id": meeting_id, "status": "pending"}, status_code=202)
