@@ -99,7 +99,10 @@ def put_config(body: dict):
     if not isinstance(values, dict) or not values:
         raise HTTPException(400, {"error": "se requiere un objeto 'values' no vacío"})
     s = get_settings()
-    coerced, errors = config_loader.save_overrides(values, s.data_dir)
+    try:
+        coerced, errors = config_loader.save_overrides(values, s.data_dir)
+    except OSError as exc:
+        return JSONResponse({"error": "data_dir_unwritable", "message": f"No se puede escribir en el directorio de datos: {exc}"}, status_code=500)
     if errors:
         return JSONResponse({"error": "invalid_config", "errors": errors}, status_code=400)
     return {"status": "ok", "saved": sorted(coerced)}

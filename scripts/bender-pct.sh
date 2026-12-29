@@ -246,10 +246,10 @@ do_create() {
   local tmpl
   tmpl="$(find_template)"
   mkdir -p "$DATA_DIR_HOST"
-  # El servicio corre como bender (uid 10001); en LXC no privilegiado el uid
-  # 10001 del CT == uid 10001 del host, así que el chown se hace AQUÍ (en el
-  # punto de montaje del bind mount no se puede chown desde dentro del CT).
-  chown -R 10001:10001 "$DATA_DIR_HOST"
+  # LXC no privilegiado: el uid 10001 dentro del CT se mapea a 100000+10001
+  # en el host (base userns de PVE 9). Chowneando a 10001 en el host el
+  # servicio ve el directorio como overflow (65534) y no puede escribir.
+  chown -R 110001:110001 "$DATA_DIR_HOST"
   msg_info "Creando CT $CTID desde $tmpl…"
   pct create "$CTID" "$tmpl" \
     -hostname "$HOSTNAME" \
@@ -320,12 +320,11 @@ do_deploy() {
   ensure_running
   prompt_config
 
-  # Permisos del data dir (lado HOST): el servicio corre como bender
-  # (uid 10001) y en un LXC no privilegiado uid 10001 del CT == uid 10001
-  # del host. Sin esto, SQLite no puede crear bender.db dentro del bind
-  # mount (root:root) y API/UI revientan con "unable to open database file".
+  # Permisos del data dir (lado HOST): uid 10001 dentro == 110001 en el host
+  # (base userns 100000). Sin esto, SQLite no puede crear bender.db dentro
+  # del bind mount y API/UI revientan con "unable to open database file".
   mkdir -p "$DATA_DIR_HOST"
-  chown -R 10001:10001 "$DATA_DIR_HOST"
+  chown -R 110001:110001 "$DATA_DIR_HOST"
 
   # .env: propio o generado
   local env_src=""
@@ -439,6 +438,7 @@ EnvironmentFile=$INSTALL_DIR/.env
 Environment=PYTHONUNBUFFERED=1
 Environment=XDG_RUNTIME_DIR=/run/bender
 RuntimeDirectory=bender
+ExecStartPre=+/bin/bash -c 'mkdir -p $DATA_DIR_CT; chown -R bender:bender $DATA_DIR_CT 2>/dev/null || true'
 ExecStartPre=-/usr/bin/pulseaudio --daemonize --exit-idle-time=-1
 ExecStartPre=-/usr/bin/pactl load-module module-null-sink sink_name=bender_sink
 ExecStart=$INSTALL_DIR/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
@@ -482,6 +482,11 @@ UNIT"
   "
 
   msg_info "Esperando a que Bender responda…"
+  if ! pct exec "$CTID" -- bash -c 'touch /opt/bender/data/.write-test && rm -f /opt/bender/data/.write-test' 2>/dev/null; then
+    msg_warn "El data dir no es escribible como bender; reintentando chown desde dentro…"
+    pct exec "$CTID" -- bash -c 'mkdir -p /opt/bender/data; chown -R bender:bender /opt/bender/data 2>/dev/null || true; chmod 755 /opt/bender/data || true' || true
+    pct exec "$CTID" -- bash -c 'systemctl restart bender.service' || true
+  fi
   pct exec "$CTID" -- bash -c '
     for i in $(seq 1 40); do
       curl -fsS http://127.0.0.1:8000/healthz >/dev/null 2>&1 && { echo OK; exit 0; }
