@@ -29,6 +29,8 @@ La web está en `http://<host>:8000`. Los datos se guardan en `./data`
 ## Arranque local (sin Docker)
 
 Requiere Python ≥ 3.11. Solo sirve para pruebas; en producción usa Docker.
+En Debian/Ubuntu puede hacer falta instalar el paquete `python3-venv` primero
+(`sudo apt install python3-venv`).
 
 ```bash
 git clone https://github.com/alvarosola1/bender.git
