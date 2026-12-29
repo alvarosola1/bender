@@ -8,7 +8,8 @@ SQLite y lo expone por una web de administración y por MCP.
 ## Requisitos
 
 - Docker con `docker compose` v2 (para despliegue directo) o
-- Proxmox (para el helper `scripts/bender-pct.sh`, que crea un LXC Ubuntu 24.04).
+- Proxmox (para el helper `scripts/bender-pct.sh`, que crea un LXC Ubuntu 24.04
+  con Bender **nativo** —venv + systemd, sin Docker dentro del contenedor).
 - Un servidor Whisper compatible con la API de OpenAI
   (`POST /v1/audio/transcriptions`) y un LLM compatible con OpenAI
   (`POST /v1/chat/completions`), accesibles desde el contenedor.
@@ -48,26 +49,41 @@ Para ejecutar las pruebas: `make test` (equivale a `.venv/bin/python -m pytest -
 
 ## Proxmox (helper)
 
-Ejecutar en el host Proxmox como `root`:
+Seguir el patrón de los *helper scripts* de la comunidad: el script se lanza en
+la **consola del host Proxmox** como `root`, crea el LXC con `pct create`, monta
+el directorio de datos del host dentro del contenedor (bind mount `mp0`) y
+ejecuta el instalador dentro del CT vía `pct exec`. Bender corre **nativo**
+(venv de Python 3.12 + unidades systemd `bender.service` y
+`bender-mcp.service`); no hay Docker dentro del LXC.
 
 ```bash
 git clone https://github.com/alvarosola1/bender.git
 cd bender
-./scripts/bender-pct.sh create   # crea el CT (120, 2 vCPU, 2 GiB, 8 GiB) y despliega
-./scripts/bender-pct.sh status
-./scripts/bender-pct.sh logs
+./scripts/bender-pct.sh create   # crea el CT y despliega Bender (todo en uno)
+./scripts/bender-pct.sh status   # estado del CT, servicios y healthz
+./scripts/bender-pct.sh logs     # journal de Bender
 ./scripts/bender-pct.sh restart
-./scripts/bender-pct.sh update
-./scripts/bender-pct.sh backup
+./scripts/bender-pct.sh update   # git pull + reinstall + reinicio
+./scripts/bender-pct.sh backup   # tar de los datos del host
 ./scripts/bender-pct.sh stop
+./scripts/bender-pct.sh destroy  # borra el CT (los datos se conservan)
 ```
 
-Por defecto crea el CT 120 (`bender`, Ubuntu 24.04, `local-lvm`, DHCP en
-`vmbr0`, `onboot=1`, `features=nesting=1`). Si el repo es privado, exporta
-`BENDER_GIT_TOKEN` antes de ejecutar el script. Se puede cambiar con
-`BENDER_CTID`, `BENDER_HOSTNAME`, `BENDER_STORAGE`, `BENDER_CORES`,
-`BENDER_MEMORY`, `BENDER_SWAP`, `BENDER_DISK_GB` o pasando un `.env` propio:
-`./scripts/bender-pct.sh deploy --env ./mi.env`.
+Por defecto crea el CT 120 (`bender`, Ubuntu 24.04, 2 vCPU, 3 GiB RAM, 8 GiB
+disco en `local-lvm`, DHCP en `vmbr0`, `onboot=1`, unprivileged). Los datos
+(SQLite y audio) viven en `/opt/bender-data` del host, montado en
+`/opt/bender/data` del CT: sobreviven a `destroy` y a recreaciones del CT.
+
+Si el repo es privado, exporta `BENDER_GIT_TOKEN` antes de ejecutar el script
+(usa `BENDER_REPO_URL` para un fork). Se puede cambiar todo con variables de
+entorno: `BENDER_CTID`, `BENDER_HOSTNAME`, `BENDER_STORAGE`, `BENDER_TEMPLATE`,
+`BENDER_CORES`, `BENDER_MEMORY`, `BENDER_SWAP`, `BENDER_DISK_GB`,
+`BENDER_BRIDGE`, `BENDER_DATA_DIR`. Para usar un `.env` propio en lugar del
+generado: `./scripts/bender-pct.sh deploy --env ./mi.env`.
+
+Al terminar el script imprime las URLs (web `:8000`, MCP `:8001`) y la IP del
+CT; la contraseña de admin y el token MCP quedan en `/opt/bender/.env` dentro
+del CT.
 
 ## Variables de entorno
 
@@ -111,8 +127,9 @@ puede solicitar con `POST /api/cleanup`.
 
 ## Troubleshooting
 
-- `curl http://localhost:8000/healthz` no responde: revisa
-  `docker compose ps` y `docker compose logs`.
+- `curl http://localhost:8000/healthz` no responde: con Docker revisa
+  `docker compose ps` y `docker compose logs`; en Proxmox, `./scripts/bender-pct.sh
+  status` y `./scripts/bender-pct.sh logs` (journal de `bender.service`).
 - El bot no entra: comprueba que `MEET_ENABLED`/`TEAMS_ENABLED` están
   activos y que la sesión del navegador no haya caducado.
 - Error de Whisper/LLM: verifica `WHISPER_URL`, `LLM_BASE_URL` y claves

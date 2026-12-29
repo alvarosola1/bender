@@ -1,68 +1,128 @@
 #!/usr/bin/env bash
-# Bender en Proxmox (LXC). Ejecutar en el HOST Proxmox como root.
-# Uso: ./scripts/bender-pct.sh <subcomando> [opciones]
-# Subcomandos: create, deploy, start, stop, restart, logs, status, update, backup
+# ============================================================================
+# Bender — helper script de despliegue en Proxmox VE (LXC nativo)
+#
+# Patrón inspirado en los Proxmox VE Helper Scripts de la comunidad
+# (community-scripts/ProxmoxVE): el script se ejecuta en la CONSOLA DEL HOST
+# PVE como root, crea el contenedor LXC con `pct create`, monta el directorio
+# de datos del host dentro del CT (bind mount mp0) y ejecuta el instalador
+# dentro del contenedor vía `pct exec`.
+#
+# Bender corre NATIVO dentro del LXC: venv de Python 3 + unidades systemd
+# (bender.service y bender-mcp.service). SIN Docker dentro del contenedor.
+#
+# Uso:
+#   bash bender-pct.sh create                 # crea el CT y despliega (todo en uno)
+#   bash bender-pct.sh create --env miodenv   # con .env propio
+#   bash bender-pct.sh deploy                 # reinstala/actualiza la app en el CT
+#   bash bender-pct.sh status|logs|update|backup|destroy
+#
+# Variables (prefijo BENDER_, editables por entorno):
+#   BENDER_CTID=120        BENDER_HOSTNAME=bender
+#   BENDER_STORAGE=local-lvm
+#   BENDER_TEMPLATE=(auto: ubuntu-24.04, si no hay se descarga)
+#   BENDER_CORES=2         BENDER_MEMORY=3072    BENDER_SWAP=512
+#   BENDER_DISK_GB=8       BENDER_BRIDGE=vmbr0
+#   BENDER_REPO_URL=https://github.com/alvarosola1/bender.git
+#   BENDER_GIT_TOKEN=*** repo privado)
+#   BENDER_DATA_DIR=/opt/bender-data   (directorio del host montado en el CT)
+#   BENDER_ENV_FILE=/ruta/.env         (.env propio en lugar del generado)
+# ============================================================================
 set -euo pipefail
 
+APP="bender"
 CTID="${BENDER_CTID:-120}"
 HOSTNAME="${BENDER_HOSTNAME:-bender}"
 STORAGE="${BENDER_STORAGE:-local-lvm}"
-TEMPLATE="${BENDER_TEMPLATE:-local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst}"
+TEMPLATE="${BENDER_TEMPLATE:-}"
 CORES="${BENDER_CORES:-2}"
 MEMORY="${BENDER_MEMORY:-3072}"
 SWAP="${BENDER_SWAP:-512}"
 DISK_GB="${BENDER_DISK_GB:-8}"
 BRIDGE="${BENDER_BRIDGE:-vmbr0}"
 REPO_URL="${BENDER_REPO_URL:-https://github.com/alvarosola1/bender.git}"
-if [[ -n "${BENDER_GIT_TOKEN:-}" && "$REPO_URL" =~ ^https://github.com/ ]]; then
-  REPO_URL="https://x-access-token:${BENDER_GIT_TOKEN}@github.com/${REPO_URL#https://github.com/}"
-fi
+GIT_TOKEN="${BENDER_GIT_TOKEN:-}"
+DATA_DIR_HOST="${BENDER_DATA_DIR:-/opt/bender-data}"   # en el host PVE
+DATA_DIR_CT="/opt/bender/data"                          # dentro del CT
 INSTALL_DIR="/opt/bender"
 ENV_FILE="${BENDER_ENV_FILE:-}"
 
-die() { echo "bender-pct: $*" >&2; exit 1; }
+# Colores (estilo community-scripts)
+if [[ -t 1 ]]; then
+  C_RESET=$'\e[0m'; C_INFO=$'\e[36m'; C_OK=$'\e[32m'; C_WARN=$'\e[33m'; C_ERR=$'\e[31m'
+else
+  C_RESET=""; C_INFO=""; C_OK=""; C_WARN=""; C_ERR=""
+fi
+
+msg_info() { echo "${C_INFO}[i]${C_RESET} $*"; }
+msg_ok()   { echo "${C_OK}[+]${C_RESET} $*"; }
+msg_warn() { echo "${C_WARN}[!]${C_RESET} $*"; }
+msg_error(){ echo "${C_ERR}[x]${C_RESET} $*" >&2; }
+die()      { msg_error "$*"; exit 1; }
 
 need_root() { [[ "$(id -u)" -eq 0 ]] || die "debe ejecutarse como root en el host Proxmox"; }
 need_pct()  { command -v pct >/dev/null || die "no se encontró 'pct' (¿estás en el host Proxmox?)"; }
 ct_exists() { pct status "$CTID" >/dev/null 2>&1; }
+ct_running(){ pct status "$CTID" 2>/dev/null | grep -q running; }
 
-usage() {
-  cat <<'EOF'
-Uso: bender-pct.sh <subcomando> [--env FILE]
-
-Subcomandos:
-  create    Crea el CT y despliega Bender (un solo comando).
-  deploy    Instala Docker, clona el repo en /opt/bender y levanta el servicio.
-  start     Arranca el CT y el contenedor Docker.
-  stop      Para el contenedor Docker y apaga el CT.
-  restart   Reinicia el contenedor Docker (y el CT si está parado).
-  logs      Muestra los últimos logs del contenedor.
-  status    Estado del CT y del contenedor.
-  update    Actualiza el repo, reconstruye la imagen y reinicia.
-  backup    Copia DATA_DIR a /opt/bender-backups/bender-<fecha>.tar.gz
-  all       create + deploy en un solo paso (equivalente a 'create' con deploy).
-
-Variables: BENDER_CTID (120), BENDER_HOSTNAME (bender), BENDER_STORAGE (local-lvm),
-BENDER_CORES (2), BENDER_MEMORY (3072), BENDER_SWAP (512), BENDER_DISK_GB (8),
-BENDER_BRIDGE (vmbr0), BENDER_REPO_URL, BENDER_GIT_TOKEN (si el repo es privado).
-EOF
+# URL de clone con token embebido si se aporta
+repo_url_auth() {
+  local url="$REPO_URL"
+  if [[ -n "$GIT_TOKEN" && "$url" == https://github.com/* ]]; then
+    url="https://x-access-token:***}@github.com/${url#https://github.com/}"
+  fi
+  echo "$url"
 }
 
+# ----------------------------------------------------------------------------
+# Plantilla: la primera ubuntu-24.04 disponible; si no hay, se descarga.
+# ----------------------------------------------------------------------------
+find_template() {
+  if [[ -n "$TEMPLATE" ]]; then echo "$TEMPLATE"; return 0; fi
+  local t
+  t="$(pveam list local 2>/dev/null | grep -oE 'local:vztmpl/ubuntu-24\.04-standard[^ ]*' | head -1 || true)"
+  if [[ -z "$t" ]]; then
+    msg_info "Descargando plantilla ubuntu-24.04…"
+    pveam download local ubuntu-24.04-standard_24.04-2_amd64.tar.zst >/dev/null \
+      || die "no se pudo descargar la plantilla ubuntu-24.04"
+    t="local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst"
+  fi
+  echo "$t"
+}
+
+ensure_running() {
+  need_pct
+  ct_exists || die "el CT $CTID no existe; ejecuta: $0 create"
+  if ! ct_running; then
+    msg_info "Arrancando CT $CTID…"
+    pct start "$CTID"
+    for _ in $(seq 1 30); do ct_running && break; sleep 2; done
+    ct_running || die "el CT $CTID no arrancó"
+  fi
+}
+
+ct_ip() {
+  pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}' || true
+}
+
+# ----------------------------------------------------------------------------
+# .env por defecto (mismas claves que el esquema de configuración de Bender)
+# ----------------------------------------------------------------------------
 write_env() {
   local out="$1"
   cat > "$out" <<EOF
 ADMIN_USER=\${BENDER_ADMIN_USER:-admin}
 ADMIN_PASSWORD=\${BENDER_ADMIN_PASSWORD:-$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16)}
-WHISPER_URL=\${BENDER_WHISPER_URL:-http://192.168.18.148:8080}
-WHISPER_MODEL=\${BENDER_WHISPER_MODEL:-small}
+WHISPER_URL=\${BENDER_WHISPER_URL:-http://192.168.18.33:8001}
+WHISPER_MODEL=\${BENDER_WHISPER_MODEL:-Systran/faster-whisper-large-v3}
 WHISPER_API_KEY=\${BENDER_WHISPER_API_KEY:-}
 WHISPER_LANGUAGE=auto
-LLM_BASE_URL=\${BENDER_LLM_BASE_URL:-https://api.openai.com/v1}
-LLM_MODEL=\${BENDER_LLM_MODEL:-gpt-4o-mini}
+LLM_BASE_URL=\${BENDER_LLM_BASE_URL:-http://192.168.18.33:8090/v1}
+LLM_MODEL=\${BENDER_LLM_MODEL:-qwen4}
 LLM_API_KEY=\${BENDER_LLM_API_KEY:-}
 BOT_DISPLAY_NAME=Bender
 BOT_AVATAR_PATH=
-DATA_DIR=/data
+DATA_DIR=$DATA_DIR_CT
 AUDIO_RETENTION_DAYS=7
 MEET_ENABLED=true
 TEAMS_ENABLED=true
@@ -71,37 +131,52 @@ PORT=8000
 MCP_SERVER_TRANSPORT=http
 MCP_PORT=8001
 MCP_AUTH_TOKEN=\${BENDER_MCP_AUTH_TOKEN:-$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 24)}
-MCP_HOST=localhost
+MCP_HOST=0.0.0.0
 TZ=Europe/Madrid
 LLM_TEMPERATURE=0.2
 LLM_MAX_TOKENS=1024
 WHISPER_CHUNK_SECONDS=1500
 MAX_MEETING_MINUTES=240
+PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 EOF
 }
 
-ensure_running() {
-  need_pct
-  if ! ct_exists; then die "el CT $CTID no existe; ejecuta: $0 create"; fi
-  if ! pct status "$CTID" | grep -q 'running'; then
-    pct start "$CTID"
-    for _ in $(seq 1 30); do pct status "$CTID" 2>/dev/null | grep -q running && break; sleep 2; done
-  fi
-}
-
+# ----------------------------------------------------------------------------
+# create: CT nuevo con bind mount de datos del host
+# ----------------------------------------------------------------------------
 do_create() {
   need_root; need_pct
-  if ct_exists; then echo "CT $CTID ya existe"; return 0; fi
-  pct create "$CTID" "$TEMPLATE" -hostname "$HOSTNAME" -cores "$CORES" -memory "$MEMORY" \
-    -swap "$SWAP" -rootfs "$STORAGE:${DISK_GB}" -unprivileged 1 -features nesting=1 \
-    -net0 "name=eth0,bridge=$BRIDGE,ip=dhcp,type=veth" -onboot 1 -ostype ubuntu
-  pct set "$CTID" -onboot 1
-  echo "CT $CTID creado"
+  if ct_exists; then
+    msg_warn "CT $CTID ya existe; se reuse (deploy lo reinstalará)"
+    return 0
+  fi
+  local tmpl
+  tmpl="$(find_template)"
+  mkdir -p "$DATA_DIR_HOST"
+  msg_info "Creando CT $CTID desde $tmpl…"
+  pct create "$CTID" "$tmpl" \
+    -hostname "$HOSTNAME" \
+    -cores "$CORES" -memory "$MEMORY" -swap "$SWAP" \
+    -rootfs "$STORAGE:${DISK_GB}" \
+    -unprivileged 1 \
+    -features nesting=1,keyctl=1 \
+    -net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" \
+    -mp0 "$DATA_DIR_HOST,$DATA_DIR_CT" \
+    -onboot 1 \
+    -ostype ubuntu \
+    -description "Bender - bot de reuniones (nativo, sin Docker)" \
+    >/dev/null
+  msg_ok "CT $CTID creado (mp0: $DATA_DIR_HOST -> $DATA_DIR_CT)"
 }
 
+# ----------------------------------------------------------------------------
+# deploy: instalador NATIVO ejecutado dentro del CT (sin Docker)
+# ----------------------------------------------------------------------------
 do_deploy() {
   need_root; need_pct
   ensure_running
+
+  # .env: propio o generado
   local env_src=""
   if [[ -n "$ENV_FILE" ]]; then
     [[ -f "$ENV_FILE" ]] || die "no existe --env $ENV_FILE"
@@ -110,45 +185,256 @@ do_deploy() {
     env_src="$(mktemp)"
     write_env "$env_src"
   fi
-  pct exec "$CTID" -- bash -c '
+
+  local mcp_transport
+  mcp_transport="$(grep -E '^MCP_SERVER_TRANSPORT=' "$env_src" | cut -d= -f2 || echo http)"
+
+  msg_info "Instalando dependencias del sistema en el CT…"
+  pct exec "$CTID" -- bash -s <<'INSTALL_EOF'
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+  python3 python3-venv python3-pip git curl ca-certificates \
+  ffmpeg pulseaudio pulseaudio-utils \
+  libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+  libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
+  libasound2t64 libpango-1.0-0 libcairo2 libatspi2.0-0 libx11-6 libxcb1 \
+  libxext6 libxi6 libxtst6 libxshmfence1 libxkbfile1 >/dev/null
+# Usuario de servicio (mismo uid que la imagen Docker original)
+id -u bender >/dev/null 2>&1 || useradd --system --create-home --uid 10001 --shell /usr/sbin/nologin bender
+INSTALL_EOF
+
+  msg_info "Clonando/actualizando el código en $INSTALL_DIR…"
+  local auth_url
+  auth_url="$(repo_url_auth)"
+  pct exec "$CTID" -- bash -c "
     set -e
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq && apt-get install -y -qq --no-install-recommends curl git ca-certificates >/dev/null
-    if ! command -v docker >/dev/null 2>&1; then curl -fsSL https://get.docker.com | sh; fi
-    rm -rf /opt/bender
-    git clone --depth 1 '"$REPO_URL"' /opt/bender
-    mkdir -p /opt/bender/data
-  '
-  pct push "$CTID" "$env_src" "$INSTALL_DIR/.env" --perms 644
+    if [[ -d $INSTALL_DIR/.git ]]; then
+      git -C $INSTALL_DIR fetch --depth 1 origin main && git -C $INSTALL_DIR reset --hard origin/main
+    else
+      rm -rf $INSTALL_DIR
+      git clone --depth 1 '$auth_url' $INSTALL_DIR
+    fi
+    mkdir -p $DATA_DIR_CT
+  "
+
+  msg_info "Creando venv e instalando Bender…"
+  pct exec "$CTID" -- bash -c "
+    set -e
+    python3 -m venv $INSTALL_DIR/.venv
+    $INSTALL_DIR/.venv/bin/pip install --no-cache-dir --upgrade pip >/dev/null
+    $INSTALL_DIR/.venv/bin/pip install --no-cache-dir $INSTALL_DIR >/dev/null
+  "
+
+  msg_info "Instalando Chromium de Playwright (uniéndose a reuniones)…"
+  pct exec "$CTID" -- bash -c "
+    export PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+    $INSTALL_DIR/.venv/bin/python -m playwright install chromium >/dev/null 2>&1 \
+      || $INSTALL_DIR/.venv/bin/python -m playwright install chromium
+  "
+
+  # .env dentro del CT
+  pct push "$CTID" "$env_src" "$INSTALL_DIR/.env" --perms 640
   [[ -z "$ENV_FILE" ]] && rm -f "$env_src"
-  pct exec "$CTID" -- bash -c "cd $INSTALL_DIR && docker compose up -d --build"
-  pct exec "$CTID" -- bash -c "for i in \$(seq 1 20); do curl -fsS http://127.0.0.1:8000/healthz >/dev/null 2>&1 && { echo 'Bender OK (healthz)'; exit 0; }; sleep 3; done; echo 'Bender no respondió a /healthz' >&2; docker compose -f $INSTALL_DIR/docker-compose.yml logs --tail=50; exit 1"
-  echo "Bender desplegado en CT $CTID"
+  pct exec "$CTID" -- bash -c "chown root:bender $INSTALL_DIR/.env; chown -R bender:bender $INSTALL_DIR $DATA_DIR_CT"
+
+  # Unidades systemd (heredoc sin comillar: $INSTALL_DIR se expande en el host)
+  msg_info "Configurando servicios systemd…"
+  pct exec "$CTID" -- bash -c "cat > /etc/systemd/system/bender.service <<UNIT
+[Unit]
+Description=Bender - bot de reuniones (web + API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bender
+WorkingDirectory=$INSTALL_DIR
+EnvironmentFile=$INSTALL_DIR/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=XDG_RUNTIME_DIR=/run/bender
+RuntimeDirectory=bender
+ExecStartPre=-/usr/bin/pulseaudio --daemonize --exit-idle-time=-1
+ExecStartPre=-/usr/bin/pactl load-module module-null-sink sink_name=bender_sink
+ExecStart=$INSTALL_DIR/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT"
+
+  if [[ "$mcp_transport" == "http" ]]; then
+    pct exec "$CTID" -- bash -c "cat > /etc/systemd/system/bender-mcp.service <<UNIT
+[Unit]
+Description=Bender - servidor MCP (streamable-http)
+After=network-online.target bender.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bender
+WorkingDirectory=$INSTALL_DIR
+EnvironmentFile=$INSTALL_DIR/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$INSTALL_DIR/.venv/bin/bender-mcp --transport http --port 8001
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT"
+  fi
+
+  pct exec "$CTID" -- bash -c "
+    systemctl daemon-reload
+    systemctl enable -q bender.service
+    systemctl restart bender.service
+    if [[ -f /etc/systemd/system/bender-mcp.service ]]; then
+      systemctl enable -q bender-mcp.service
+      systemctl restart bender-mcp.service
+    fi
+  "
+
+  msg_info "Esperando a que Bender responda…"
+  pct exec "$CTID" -- bash -c '
+    for i in $(seq 1 40); do
+      curl -fsS http://127.0.0.1:8000/healthz >/dev/null 2>&1 && { echo OK; exit 0; }
+      sleep 3
+    done
+    echo "Bender no respondió a /healthz" >&2
+    journalctl -u bender -n 40 --no-pager || true
+    exit 1
+  ' >/dev/null
+  msg_ok "Bender responde a /healthz"
+
+  local ip
+  ip="$(ct_ip)"
+  echo
+  msg_ok "=============================="
+  msg_ok " Bender desplegado (nativo)"
+  msg_ok "=============================="
+  msg_ok " Web:    http://${ip:-<ip del CT>}:8000"
+  msg_ok " MCP:    http://${ip:-<ip del CT>}:8001"
+  msg_ok " Datos:  $DATA_DIR_HOST (host) -> $DATA_DIR_CT (CT)"
+  msg_ok " Logs:   $0 logs"
+  msg_ok " Credenciales admin y token MCP en $INSTALL_DIR/.env (dentro del CT)"
+  echo
+}
+
+# ----------------------------------------------------------------------------
+# Subcomandos
+# ----------------------------------------------------------------------------
+usage() {
+  cat <<'EOF'
+Uso: bender-pct.sh <subcomando> [--env FILE]
+
+  create     Crea el CT (con bind mount de datos) y despliega Bender nativo.
+  deploy     (Re)instala la app dentro del CT: código, venv, Chromium y systemd.
+  start      Arranca el CT y los servicios.
+  stop       Para los servicios y apaga el CT.
+  restart    Reinicia los servicios (y el CT si está parado).
+  status     Estado del CT, servicios y healthz.
+  logs       Últimos 100 líneas del journal de Bender.
+  update     git pull + reinstall de dependencias + reinicio.
+  backup     Tar de $BENDER_DATA_DIR (host) a /opt/bender-backups/.
+  destroy    Borra el CT (los datos del host se conservan).
+
+Variables: BENDER_CTID, BENDER_HOSTNAME, BENDER_STORAGE, BENDER_TEMPLATE,
+BENDER_CORES, BENDER_MEMORY, BENDER_SWAP, BENDER_DISK_GB, BENDER_BRIDGE,
+BENDER_REPO_URL, BENDER_GIT_TOKEN, BENDER_DATA_DIR, BENDER_ENV_FILE.
+EOF
+}
+
+do_start() {
+  ensure_running
+  pct exec "$CTID" -- bash -c "systemctl start bender.service"
+  pct exec "$CTID" -- bash -c "[[ -f /etc/systemd/system/bender-mcp.service ]] && systemctl start bender-mcp.service || true"
+  msg_ok "Servicios arrancados"
+}
+
+do_stop() {
+  ensure_running
+  pct exec "$CTID" -- bash -c "systemctl stop bender.service || true"
+  pct exec "$CTID" -- bash -c "systemctl stop bender-mcp.service || true"
+  pct stop "$CTID"
+  msg_ok "CT $CTID parado"
+}
+
+do_restart() {
+  ensure_running
+  pct exec "$CTID" -- bash -c "systemctl restart bender.service"
+  pct exec "$CTID" -- bash -c "[[ -f /etc/systemd/system/bender-mcp.service ]] && systemctl restart bender-mcp.service || true"
+  msg_ok "Servicios reiniciados"
+}
+
+do_logs() {
+  ensure_running
+  pct exec "$CTID" -- bash -c "journalctl -u bender -n 100 --no-pager"
+}
+
+do_status() {
+  need_pct
+  if ! ct_exists; then echo "CT $CTID: no existe"; exit 1; fi
+  pct status "$CTID"
+  pct exec "$CTID" -- bash -c '
+    echo "--- systemd ---"
+    systemctl is-active bender.service 2>/dev/null || true
+    systemctl is-active bender-mcp.service 2>/dev/null || true
+    echo "--- healthz ---"
+    curl -fsS -m 5 http://127.0.0.1:8000/healthz || echo "(sin respuesta)"
+    echo
+  ' || true
+}
+
+do_update() {
+  ensure_running
+  local auth_url
+  auth_url="$(repo_url_auth)"
+  msg_info "Actualizando código…"
+  pct exec "$CTID" -- bash -c "
+    set -e
+    git -C $INSTALL_DIR remote set-url origin '$auth_url' 2>/dev/null || true
+    git -C $INSTALL_DIR fetch --depth 1 origin main
+    git -C $INSTALL_DIR reset --hard origin/main
+    $INSTALL_DIR/.venv/bin/pip install --no-cache-dir $INSTALL_DIR >/dev/null
+    systemctl restart bender.service
+    [[ -f /etc/systemd/system/bender-mcp.service ]] && systemctl restart bender-mcp.service || true
+  "
+  msg_ok "Bender actualizado"
+}
+
+do_backup() {
+  ensure_running
+  local dest="/opt/bender-backups/bender-data-$(date +%Y%m%d-%H%M%S).tar.gz"
+  mkdir -p /opt/bender-backups
+  tar -czf "$dest" -C "$DATA_DIR_HOST" .
+  msg_ok "Backup creado en $dest ($(du -h "$dest" | cut -f1))"
+}
+
+do_destroy() {
+  need_root; need_pct
+  ct_exists || die "el CT $CTID no existe"
+  read -r -p "¿Destruir el CT $CTID? Los datos de $DATA_DIR_HOST se conservan [y/N] " ans
+  [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelado"
+  pct shutdown "$CTID" 2>/dev/null || true
+  sleep 5
+  pct destroy "$CTID" --purge 2>/dev/null || pct destroy "$CTID"
+  msg_ok "CT $CTID destruido"
 }
 
 case "${1:-}" in
-  create) do_create; do_deploy ;;
-  deploy) shift; [[ "${1:-}" == "--env" ]] && ENV_FILE="$2"; do_deploy ;;
-  start) ensure_running; pct exec "$CTID" -- bash -c "cd $INSTALL_DIR && docker compose up -d" ;;
-  stop) pct exec "$CTID" -- bash -c "cd $INSTALL_DIR && docker compose down" || true; pct stop "$CTID" || true; echo "CT $CTID parado" ;;
-  restart) ensure_running; pct exec "$CTID" -- bash -c "cd $INSTALL_DIR && docker compose restart" ;;
-  logs) ensure_running; pct exec "$CTID" -- bash -c "cd $INSTALL_DIR && docker compose logs --tail=100" ;;
-  status)
-    need_pct
-    if ! ct_exists; then echo "CT $CTID: no existe"; exit 1; fi
-    pct status "$CTID"
-    pct exec "$CTID" -- bash -c "cd $INSTALL_DIR 2>/dev/null && docker compose ps || echo 'sin despliegue'" || true
-    ;;
-  update)
-    ensure_running
-    pct exec "$CTID" -- bash -c "cd $INSTALL_DIR && git pull --ff-only && docker compose up -d --build"
-    echo "Bender actualizado" ;;
-  backup)
-    ensure_running
-    dest="/opt/bender-backups/bender-$(date +%Y%m%d-%H%M%S).tar.gz"
-    pct exec "$CTID" -- bash -c "mkdir -p /opt/bender-backups && tar -czf $dest -C $INSTALL_DIR data && echo $dest"
-    echo "Backup creado en $dest (dentro del CT)" ;;
-  all) do_create; do_deploy ;;
+  create)   do_create; do_deploy ;;
+  deploy)   shift; [[ "${1:-}" == "--env" ]] && ENV_FILE="$2"; do_deploy ;;
+  start)    do_start ;;
+  stop)     do_stop ;;
+  restart)  do_restart ;;
+  status)   do_status ;;
+  logs)     do_logs ;;
+  update)   do_update ;;
+  backup)   do_backup ;;
+  destroy)  do_destroy ;;
   ""|-h|--help|help) usage ;;
   *) usage; die "subcomando desconocido: $1" ;;
 esac
