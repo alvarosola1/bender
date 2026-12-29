@@ -1,8 +1,9 @@
 import sqlite3
 import unicodedata
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from .paths import db_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meetings (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, provider TEXT NOT NULL CHECK (provider IN ('meet','teams')), url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','done','error')), started_at TEXT, ended_at TEXT, bot_display_name TEXT NOT NULL DEFAULT 'Bender', audio_path TEXT, transcript_path TEXT, transcript_text TEXT, summary TEXT, language TEXT, error_message TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -24,9 +25,7 @@ def _rebuild_fts(conn):
 def now_iso(tz_name='Europe/Madrid'):
     try: return datetime.now(ZoneInfo(tz_name)).isoformat()
     except Exception: return datetime.now().isoformat()
-def db_path(data_dir): return Path(data_dir)/'bender.db'
-def init_db(data_dir):
-    Path(data_dir).mkdir(parents=True, exist_ok=True)
+def init_db(data_dir=None):
     with sqlite3.connect(db_path(data_dir)) as conn: conn.executescript(SCHEMA); _rebuild_fts(conn)
 def _connect(data_dir):
     init_db(data_dir); return sqlite3.connect(db_path(data_dir))
@@ -55,8 +54,7 @@ def set_job(data_dir, meeting_id, status, last_error=None, *, increment=False):
         else: conn.execute('UPDATE pipeline_jobs SET status=?, attempts=?, last_error=?, updated_at=? WHERE meeting_id=?',(status, row[0]+1 if increment else row[0], last_error, ts, meeting_id))
 def get_job(data_dir, meeting_id):
     with _connect(data_dir) as conn:
-        conn.row_factory=sqlite3.Row; row=conn.execute('SELECT * FROM pipeline_jobs WHERE meeting_id = ?', (meeting_id,)).fetchone()
-    return dict(row) if row else None
+        conn.row_factory=sqlite3.Row; return dict(row) if (row:=conn.execute('SELECT * FROM pipeline_jobs WHERE meeting_id = ?', (meeting_id,)).fetchone()) else None
 def get_settings_map(data_dir):
     with _connect(data_dir) as conn: return {k:v for k,v in conn.execute('SELECT key,value FROM settings').fetchall()}
 def set_setting(data_dir, key, value):
