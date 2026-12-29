@@ -13,13 +13,15 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from .paths import resolve_data_dir
+
 
 def _normalize(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
 
 def _data_dir() -> Path:
-    return Path(os.getenv("DATA_DIR", "/data"))
+    return resolve_data_dir()
 
 def _connect_ro() -> sqlite3.Connection:
     path = _data_dir() / "bender.db"
