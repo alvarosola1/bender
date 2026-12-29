@@ -20,15 +20,29 @@ _END_MARKERS = ("call ended", "you have left", "call has ended", "llamada finali
 _JOINED_MARKERS = ("leave call", "abandonar la llamada", "microphone", "micrófono", "camera", "cámara")
 
 
-async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0) -> bool:
+async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, grace_seconds: int = 0) -> bool:
+    """Espera el fin de la llamada.
+
+    ``timeout_seconds`` es la espera máxima total (la limita el tope de
+    duración de reunión, no un timeout de comprobación); ``grace_seconds``
+    tolera fallos transitorios de ``page.content()`` (Meet re-renderizando,
+    errores de red) antes de dar la llamada por terminada.
+    """
     elapsed = 0.0
+    grace = 0.0
     while elapsed < timeout_seconds:
         if page.is_closed():
             return True
         try:
             text = (await page.content()).lower()
+            grace = 0.0
         except Exception:
-            return True
+            grace += poll_seconds
+            if grace >= grace_seconds:
+                return True
+            await asyncio.sleep(poll_seconds)
+            elapsed += poll_seconds
+            continue
         if any(m in text for m in _END_MARKERS):
             return True
         await asyncio.sleep(poll_seconds)
@@ -106,7 +120,12 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
             else:
                 await _join_teams(page, url, settings.bot_display_name)
             _log("joined", meeting_id=meeting_id, provider=provider)
-            ended = await _wait_for_end(page, timeout_seconds=settings.end_check_timeout_seconds, poll_seconds=float(settings.end_poll_seconds))
+            ended = await _wait_for_end(
+                page,
+                timeout_seconds=settings.max_meeting_minutes * 60,
+                poll_seconds=float(settings.end_poll_seconds),
+                grace_seconds=settings.end_check_timeout_seconds,
+            )
             _log("meeting_end_wait", meeting_id=meeting_id, ended=ended)
         finally:
             try:
