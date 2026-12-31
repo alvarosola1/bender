@@ -18,6 +18,17 @@ def _log(event: str, **fields) -> None:
 
 _END_MARKERS = ("call ended", "you have left", "call has ended", "llamada finalizada", "has ended")
 _JOINED_MARKERS = ("leave call", "abandonar la llamada", "microphone", "micrófono", "camera", "cámara")
+# Salas de espera (bot esperando admisión): durante la espera el contador de
+# participantes es 1 (solo el bot) pero NO debe disparar la salida automática.
+_SOLO_WAITING_MARKERS = (
+    "let you in shortly",            # Teams waiting room
+    "be able to join in just a moment",  # Meet pre-admission
+    "someone will let you in",
+    "sala de espera",
+    "te admitan",
+    "waiting for the organizer",
+    "esperando a que",
+)
 
 
 async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, grace_seconds: int = 0) -> bool:
@@ -27,9 +38,17 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
     duración de reunión, no un timeout de comprobación); ``grace_seconds``
     tolera fallos transitorios de ``page.content()`` (Meet re-renderizando,
     errores de red) antes de dar la llamada por terminada.
+
+    Además vigila si el bot se queda SOLO (el anfitrión se va): cada
+    ``_SOLO_CHECK_SECONDS`` mira el contador de participantes y, tras
+    ``_SOLO_STRIKES`` comprobaciones seguidas en ≤1, pulsa "Salir de la
+    llamada" (la plataforma mantiene la llamada viva con el bot dentro).
     """
     elapsed = 0.0
     grace = 0.0
+    solo_strikes = 0
+    last_solo_check = 0.0
+    loop = asyncio.get_event_loop()
     while elapsed < timeout_seconds:
         if page.is_closed():
             return True
@@ -45,6 +64,19 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
             continue
         if any(m in text for m in _END_MARKERS):
             return True
+        now = loop.time()
+        if now - last_solo_check >= _SOLO_CHECK_SECONDS:
+            last_solo_check = now
+            if not any(m in text for m in _SOLO_WAITING_MARKERS):
+                count = await _participant_count(page)
+                if count is not None and count <= 1:
+                    solo_strikes += 1
+                    if solo_strikes >= _SOLO_STRIKES:
+                        _log("solo_leave", strikes=solo_strikes, count=count)
+                        await _click_leave(page)
+                        return True
+                else:
+                    solo_strikes = 0
         await asyncio.sleep(poll_seconds)
         elapsed += poll_seconds
     return False
@@ -111,6 +143,64 @@ async def _fill_name(page, name: str) -> None:
         pass
 
 
+# --- Cámara off al entrar -------------------------------------------------
+# El fake device de Chromium emite un video de test (radar verde) que las
+# plataformas ponen en primer plano. El worker entra con cámara ON (fake) y
+# la apaga en cuanto detecta la llamada; con la cámara apagada Meet/Teams
+# muestran el avatar por defecto del participante.
+_CAMERA_OFF_LABELS = ("Turn off camera", "Turn off video", "Stop video", "Stop camera", "Desactivar cámara", "Apagar cámara")
+
+
+async def _turn_off_camera(page) -> bool:
+    for label in _CAMERA_OFF_LABELS:
+        try:
+            await page.get_by_role("button", name=label).first.click(timeout=1500)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+# --- Salida cuando el bot se queda solo ------------------------------------
+# _wait_for_end solo termina con marcadores de "llamada finalizada"; si el
+# anfitrión se va y el bot sigue, la llamada no termina sola. Cada
+# _SOLO_CHECK_SECONDS se mira el contador de participantes; si lleva
+# _SOLO_STRIKES comprobaciones seguidas en ≤1 (solo el bot), se pulsa
+# "Salir de la llamada".
+_SOLO_CHECK_SECONDS = 30
+_SOLO_STRIKES = 3
+_LEAVE_LABELS = ("Leave call", "Salir de la llamada", "Salir", "Leave", "Hang up", "Colgar", "Terminate & leave", "Finalizar y salir")
+
+
+async def _participant_count(page) -> int | None:
+    """Contador de participantes de la página (None si no se encuentra)."""
+    import re
+    try:
+        text = (await page.content()).lower()
+    except Exception:
+        return None
+    for pattern in (
+        r"(?:participantes|participants|personas|people)\D{0,12}?(\d{1,3})",
+        r"(\d{1,3})\s*(?:participantes|participants|personas|people)",
+        r"en esta reunión\s*\(?\s*(\d{1,3})",
+        r"in this meeting\s*\(?\s*(\d{1,3})",
+    ):
+        m = re.search(pattern, text)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+async def _click_leave(page) -> bool:
+    for label in _LEAVE_LABELS:
+        try:
+            await page.get_by_role("button", name=label).first.click(timeout=2000)
+            return True
+        except Exception:
+            continue
+    return False
+
+
 async def _wipe_guest_state(context) -> None:
     """Borra cookies/permisos del invitado anónimo antes de un re-knock.
 
@@ -156,10 +246,20 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
                 # Tras el click: prompt de permisos de medios o lobby de
                 # admisión. Esperar hasta 60 s a que _is_joined confirme.
                 joined_deadline = loop.time() + 60
+                cam_deadline = None
                 while loop.time() < joined_deadline:
                     if await _is_joined(page):
-                        joined = True
-                        break
+                        if cam_deadline is None:
+                            cam_deadline = loop.time() + 12
+                        # Apagar la cámara fake (el fake device de Chromium
+                        # emite un video de test que la plataforma pone en
+                        # primer plano). Los controles aparecen con retardo:
+                        # intentar hasta 12 s; si no hay botón, entrar igual.
+                        if await _turn_off_camera(page) or loop.time() >= cam_deadline:
+                            joined = True
+                            break
+                        await asyncio.sleep(1)
+                        continue
                     try:
                         await page.get_by_role("button", name="Allow microphone and camera").click(timeout=1500)
                     except Exception:
@@ -183,7 +283,11 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
 
 
 async def _join_meet(page, context, url: str, name: str) -> None:
-    await _join(page, context, url, name, ("Ask to join", "Join now"))
+    # Meet tiene dos variantes de pre-join: la clásica (campo de nombre +
+    # "Ask to join"/"Join now") y la nueva (preview + "Continue as guest").
+    # Cubrir las tres; la del screenshot de join-fail/meeting-16 es "Continue
+    # as guest" y el worker solo buscaba las otras dos → 5 knocks quemados.
+    await _join(page, context, url, name, ("Ask to join", "Join now", "Continue as guest"))
 
 
 async def _join_teams(page, context, url: str, name: str) -> None:

@@ -179,7 +179,54 @@ def test_join_espera_activa_al_lobby():
         finally:
             _join.__globals__["_is_joined"] = orig_is_joined
     asyncio.run(run())
-    assert page.clicked == ["Ask to join"]
+    assert page.clicked[0] == "Ask to join"  # seguido del click de cámara-off
+
+
+# --- _participant_count + salida automática cuando el bot se queda solo ---
+from app.worker import _participant_count, _wait_for_end as _wfe
+
+
+class _CountPage:
+    async def content(self):
+        return "<html>En esta reunión (2) — Bender</html>"
+
+
+def test_participant_count_extrae_el_numero():
+    assert asyncio.run(_participant_count(_CountPage())) == 2
+
+
+class _SoloPage:
+    """Llamada en curso con 1 participante (solo el bot) y botón de salir."""
+
+    def __init__(self): self.left = False
+    def is_closed(self): return False
+    async def content(self):
+        if self.left:
+            return "<html>Call has ended</html>"
+        return "<html>in call — Participantes 1</html>"
+    def get_by_role(self, role, name=None):
+        outer = self
+        class L:
+            @property
+            def first(self): return self
+            async def click(self, timeout=None):
+                if name == "Leave call":
+                    outer.left = True
+        return L()
+    def locator(self, sel):
+        return self.get_by_role("button", name="x")
+
+
+def test_solo_leave_sale_cuando_esta_solo():
+    import app.worker as w
+    orig = w._SOLO_CHECK_SECONDS
+    w._SOLO_CHECK_SECONDS = 0.01
+    try:
+        page = _SoloPage()
+        assert asyncio.run(_wfe(page, timeout_seconds=5, poll_seconds=0.01)) is True
+        assert page.left
+    finally:
+        w._SOLO_CHECK_SECONDS = orig
 
 
 def test_join_reknockea_en_dead_end():
