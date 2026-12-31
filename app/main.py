@@ -314,7 +314,19 @@ async def create_job(body: dict):
     meeting_id = db.insert_pending(s.data_dir, provider, url.strip(), s.bot_display_name)
     log.info(json.dumps({"event": "join_started", "meeting_id": meeting_id, "provider": provider}))
     async def _run(mid: int, u: str):
-        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.worker", str(mid), u, stdout=asyncio.subprocess.PIPE)
+        # Xvfb :99 persistente → workers con DISPLAY → browser HEADED en
+        # display virtual. El bot-check de Meet rechazaba al invitado
+        # anónimo headless ("En preparación…" → "No puedes unirte a esta
+        # videollamada"; CDP en vivo reunión 33). Headed = menos señal de bot.
+        import subprocess as _sp
+        env = {**os.environ, "DISPLAY": os.environ.get("DISPLAY") or ":99"}
+        if not os.environ.get("DISPLAY"):
+            try:
+                _sp.run(["pgrep", "-f", "Xvfb :99"], capture_output=True, check=True)
+            except Exception:
+                _sp.Popen(["Xvfb", ":99", "-screen", "0", "1920x1080x24"], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                await asyncio.sleep(1.5)
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.worker", str(mid), u, stdout=asyncio.subprocess.PIPE, env=env)
         _processes[mid] = proc
         # El worker permanece en la reunión hasta max_meeting_minutes (o hasta
         # que la llamada termine); el seguimiento no debe cortarlo antes.

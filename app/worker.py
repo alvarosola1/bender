@@ -493,13 +493,19 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
                 # usuario real de Álvaro (menos huella de "gringo headless").
                 "--lang=es-ES,es"]
         ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        # Xvfb (DISPLAY presente) → browser HEADED en display virtual: el
+        # bot-check de Meet rechazaba al invitado anónimo headless
+        # ("En preparación…" → "No puedes unirte a esta videollamada", CDP en
+        # vivo reunión 33). Headed + display real = menos señal de bot.
+        import os as _os
+        _headed = bool(_os.environ.get("DISPLAY"))
         profile_dir = settings.data_dir / "browser-profile"
         browser = None
         if profile_dir.is_dir() and any(profile_dir.iterdir()):
-            context = await p.chromium.launch_persistent_context(str(profile_dir), channel="chromium", headless=True, args=args, user_agent=ua, locale="es-ES")
-            _log("browser_profile", meeting_id=meeting_id, path=str(profile_dir))
+            context = await p.chromium.launch_persistent_context(str(profile_dir), channel="chromium", headless=not _headed, args=args, user_agent=ua, locale="es-ES")
+            _log("browser_profile", meeting_id=meeting_id, path=str(profile_dir), headed=_headed)
         else:
-            browser = await p.chromium.launch(channel="chromium", headless=True, args=args)
+            browser = await p.chromium.launch(channel="chromium", headless=not _headed, args=args)
             context = await browser.new_context(permissions=[], user_agent=ua, locale="es-ES")
         # Stealth adicional: webdriver undefined + window.chrome presente.
         await context.add_init_script("""
