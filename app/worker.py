@@ -398,11 +398,27 @@ async def _capture_participants(page) -> list[str]:
     loop = asyncio.get_event_loop()
     deadline = loop.time() + 15
     opened = False
+    # Click SINTETICO via evaluate: Teams ignora los eventos de raton de CDP
+    # (Input.dispatchMouseEvent, los que emite get_by_role().click()) — mismo
+    # hallazgo que 'Unirse ahora' (reunion 44/50). El boton 'Gente' necesita
+    # .click() del DOM o el panel nunca abre → names=[] → participants=None.
     for label in _PEOPLE_LABELS:
         try:
-            await page.get_by_role("button", name=label).first.click(timeout=1500)
-            opened = True
-            break
+            clicked = await page.evaluate(
+                """(label) => {
+                    const lc = label.toLowerCase();
+                    const btn = [...document.querySelectorAll('button')].find(b => {
+                        const t = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim().toLowerCase();
+                        return t && (t.includes(lc) || lc.includes(t));
+                    });
+                    if (btn) { btn.click(); return true; }
+                    return false;
+                }""",
+                label,
+            )
+            if clicked:
+                opened = True
+                break
         except Exception:
             continue
     if not opened:
@@ -425,6 +441,7 @@ async def _capture_participants(page) -> list[str]:
         await page.keyboard.press("Escape")
     except Exception:
         pass
+    _log("capture_participants", opened=opened, n=len([n for n in names if n]))
     return [n for n in names if n]
 
 
