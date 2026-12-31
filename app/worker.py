@@ -40,6 +40,18 @@ _NOT_JOINED_MARKERS = (
     "escriba su nombre",
     "escriba un nombre",
     "escriba tu nombre",
+    # Meet ES green room (reunión 37 — CDP en vivo): "Escribe TU nombre"
+    # (tuteo, no el "escriba" de Teams) + "Micrófono/Cámara no encontrado"
+    # (sin fake device) + "Te unirás sin micrófono ni cámara" + el CTA
+    # "Solicitar unirse" — todo contiene "micrófono"/"cámara" y cuela como
+    # joined → el worker daba joined con el dialog de nombre delante.
+    "escribe tu nombre",
+    "micrófono no encontrado",
+    "cámara no encontrada",
+    "te unirás sin",
+    "solicitar unirse",
+    "en preparación",
+    "podrás unirte",
 )
 # Salas de espera (bot esperando admisión): durante la espera el contador de
 # participantes es 1 (solo el bot) pero NO debe disparar la salida automática.
@@ -54,7 +66,7 @@ _SOLO_WAITING_MARKERS = (
 )
 
 
-async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, grace_seconds: int = 0, polish_seconds: int = 120) -> bool:
+async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, grace_seconds: int = 0, polish_seconds: int = 120, name: str = "") -> bool:
     """Espera el fin de la llamada.
 
     ``timeout_seconds`` es la espera máxima total (la limita el tope de
@@ -77,6 +89,7 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
     out_strikes = 0
     last_solo_check = 0.0
     last_polish = 0.0
+    last_name_fill = 0.0
     loop = asyncio.get_event_loop()
     while elapsed < timeout_seconds:
         if page.is_closed():
@@ -94,6 +107,27 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
         if any(m in text for m in _END_MARKERS):
             return True
         now = loop.time()
+        # Red de seguridad (reunión 37): el worker llegó aquí con el green
+        # room de Meet delante (falso positivo de _is_joined por
+        # "micrófono"/"cámara" del device bar). Si el dialog de nombre está
+        # abierto: rellenarlo y re-cliquear el CTA cada 15 s.
+        if name and ("escribe tu nombre" in text or "caracteres introducidos" in text):
+            if now - last_name_fill >= 15:
+                last_name_fill = now
+                try:
+                    _inp = page.locator('input[type="text"]:visible, input:not([type]):visible').first
+                    if await _inp.count() > 0:
+                        await _inp.fill(name, timeout=2000)
+                        _log("name_dialog_refill", meeting_hint=name)
+                except Exception:
+                    pass
+                for cta in ("Solicitar unirse", "Ask to join", "Continuar como invitado"):
+                    try:
+                        await page.get_by_role("button", name=cta).first.click(timeout=1500)
+                        _log("name_dialog_recick", cta=cta)
+                        break
+                    except Exception:
+                        continue
         # Polish mic/cámara (cada 5 s durante los primeros polish_seconds).
         if polish_seconds > 0 and elapsed < polish_seconds and now - last_polish >= 5:
             last_polish = now
@@ -600,6 +634,7 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
                 timeout_seconds=settings.max_meeting_minutes * 60,
                 poll_seconds=float(settings.end_poll_seconds),
                 grace_seconds=settings.end_check_timeout_seconds,
+                name=name,
             )
             _log("meeting_end_wait", meeting_id=meeting_id, ended=ended)
         finally:
