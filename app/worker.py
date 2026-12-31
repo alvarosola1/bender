@@ -28,6 +28,12 @@ _NOT_JOINED_MARKERS = (
     "allow microphone and camera",
     "continue as guest",
     "sign in with google",
+    # Español (Meet ES, reunión 28 — CDP en vivo): el prompt de medios
+    # "¿Quieres que otras personas te vean y oigan?" + "Permitir micrófono y
+    # cámara" + "Se necesita permiso" también contiene "micrófono"/"cámara".
+    "se necesita permiso",
+    "quieres que otras personas te vean",
+    "permitir micrófono y cámara",
 )
 # Salas de espera (bot esperando admisión): durante la espera el contador de
 # participantes es 1 (solo el bot) pero NO debe disparar la salida automática.
@@ -383,11 +389,14 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
                             break
                         await asyncio.sleep(1)
                         continue
-                    # 2) ¿Prompt de permisos de medios? Resuélvelo.
-                    try:
-                        await page.get_by_role("button", name="Allow microphone and camera").click(timeout=1500)
-                    except Exception:
-                        pass
+                    # 2) ¿Prompt de permisos de medios? Resuélvelo (EN y ES:
+                    #    "Allow microphone and camera" / "Permitir micrófono y cámara").
+                    for allow_label in ("Allow microphone and camera", "Permitir micrófono y cámara"):
+                        try:
+                            await page.get_by_role("button", name=allow_label).click(timeout=1500)
+                            break
+                        except Exception:
+                            continue
                     await asyncio.sleep(1)
                 break
             reason = await _dead_end_reason(page)
@@ -414,7 +423,8 @@ async def _join_meet(page, context, url: str, name: str) -> None:
     # Labels en ESPAÑOL también: con locale es-ES (reunión 26) Meet renderiza
     # "Continuar como invitado"/"Únete ahora" y el worker no los encontraba.
     await _join(page, context, url, name, ("Ask to join", "Join now", "Continue as guest",
-                                           "Continuar como invitado", "Únete ahora", "Unirse ahora", "Pedir unirse"))
+                                           "Continuar como invitado", "Únete ahora", "Unirse ahora", "Pedir unirse",
+                                           "Solicitar unirse"))
 
 
 async def _join_teams(page, context, url: str, name: str) -> None:
