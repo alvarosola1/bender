@@ -314,7 +314,7 @@ async def create_job(body: dict):
     meeting_id = db.insert_pending(s.data_dir, provider, url.strip(), s.bot_display_name)
     log.info(json.dumps({"event": "join_started", "meeting_id": meeting_id, "provider": provider}))
     async def _run(mid: int, u: str):
-        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.worker", str(mid), u, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.worker", str(mid), u, stdout=asyncio.subprocess.PIPE)
         _processes[mid] = proc
         # El worker permanece en la reunión hasta max_meeting_minutes (o hasta
         # que la llamada termine); el seguimiento no debe cortarlo antes.

@@ -58,6 +58,7 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
     elapsed = 0.0
     grace = 0.0
     solo_strikes = 0
+    out_strikes = 0
     last_solo_check = 0.0
     loop = asyncio.get_event_loop()
     while elapsed < timeout_seconds:
@@ -81,13 +82,25 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
             if not any(m in text for m in _SOLO_WAITING_MARKERS):
                 count = await _participant_count(page)
                 if count is not None and count <= 1:
+                    # Solo el bot en la llamada → irse.
                     solo_strikes += 1
+                    out_strikes = 0
                     if solo_strikes >= _SOLO_STRIKES:
                         _log("solo_leave", strikes=solo_strikes, count=count)
                         await _click_leave(page)
                         return True
+                elif count is None and not any(m in text for m in _JOINED_MARKERS):
+                    # Sin contador Y sin controles de llamada: el anfitrión
+                    # echó al bot (o cayó fuera de la llamada) → finalize.
+                    out_strikes += 1
+                    solo_strikes = 0
+                    if out_strikes >= _SOLO_STRIKES:
+                        _log("out_of_call", strikes=out_strikes)
+                        await _click_leave(page)
+                        return True
                 else:
                     solo_strikes = 0
+                    out_strikes = 0
         await asyncio.sleep(poll_seconds)
         elapsed += poll_seconds
     return False
@@ -177,6 +190,43 @@ async def _turn_off_camera(page) -> bool:
         except Exception:
             continue
     return False
+
+
+# --- Mic + cámara off (polish post-join) -----------------------------------
+# La reunión 21 (Teams): el bot entró con micro y cámara del fake device
+# activos y la plataforma spotlightó el video de test. Los controles de la
+# llamada aparecen con retardo (sala de espera → admisión), así que se
+# intenta hasta 90 s y se da por hecho cuando la página muestra el estado
+# opuesto ("Turn on camera/microphone", "Activar…") = ya apagados.
+_MIC_OFF_LABELS = ("Turn off microphone", "Desactivar micrófono", "Apagar micrófono", "Silenciar micrófono", "Mute")
+_TURNED_ON_MARKERS = ("turn on camera", "activar cámara", "turn on video", "activar video", "turn on microphone", "activar micrófono", "dessilenciar", "unmute", "start video", "iniciar video")
+
+
+async def _media_polish_done(page) -> bool:
+    try:
+        text = (await page.content()).lower()
+    except Exception:
+        return False
+    return any(m in text for m in _TURNED_ON_MARKERS)
+
+
+async def _polish_media(page, meeting_id: int, seconds: int = 90) -> None:
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + seconds
+    while loop.time() < deadline:
+        if await _media_polish_done(page):
+            _log("media_polish_done", meeting_id=meeting_id)
+            return
+        for labels in (_CAMERA_OFF_LABELS, _MIC_OFF_LABELS):
+            for label in labels:
+                try:
+                    await page.get_by_role("button", name=label).first.click(timeout=1200)
+                    _log("media_off_click", meeting_id=meeting_id, label=label)
+                    break
+                except Exception:
+                    continue
+        await asyncio.sleep(5)
+    _log("media_polish_timeout", meeting_id=meeting_id)
 
 
 # --- Salida cuando el bot se queda solo ------------------------------------
@@ -331,8 +381,20 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
         # ("You can't join this video call", sin botón ni campo de nombre).
         # channel="chromium": headless nuevo con el Chromium completo (mejor
         # fingerprint que chrome-headless-shell, el headless viejo de Playwright).
-        browser = await p.chromium.launch(channel="chromium", headless=True, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"])
-        context = await browser.new_context(permissions=[], user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        # Perfil persistente (data/browser-profile): si existe (login Google de
+        # Álvaro hecho con scripts/bender-google-login.sh), el bot entra como
+        # participante firmado — Meet deja de servir el dead-end al invitado
+        # anónimo (bot-check) y Teams no lo trata como guest.
+        args = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"]
+        ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        profile_dir = settings.data_dir / "browser-profile"
+        browser = None
+        if profile_dir.is_dir() and any(profile_dir.iterdir()):
+            context = await p.chromium.launch_persistent_context(str(profile_dir), channel="chromium", headless=True, args=args, user_agent=ua)
+            _log("browser_profile", meeting_id=meeting_id, path=str(profile_dir))
+        else:
+            browser = await p.chromium.launch(channel="chromium", headless=True, args=args)
+            context = await browser.new_context(permissions=[], user_agent=ua)
         # Stealth adicional: webdriver undefined + window.chrome presente.
         await context.add_init_script("""
             Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
@@ -361,6 +423,11 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
                     pass
                 raise
             _log("joined", meeting_id=meeting_id, provider=provider)
+            # Mic + cámara off: los controles aparecen con retardo (sala de
+            # espera → llamada) y el fake device emite un video de test que la
+            # plataforma spotlighta. Intentar hasta 90 s hasta ver el estado
+            # "Turn on …" (cámara/micro ya apagados).
+            await _polish_media(page, meeting_id)
             ended = await _wait_for_end(
                 page,
                 timeout_seconds=settings.max_meeting_minutes * 60,
@@ -370,9 +437,14 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
             _log("meeting_end_wait", meeting_id=meeting_id, ended=ended)
         finally:
             try:
-                await browser.close()
+                await context.close()
             except Exception:
                 pass
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
             final = recorder.stop_and_finalize()
     return final
 

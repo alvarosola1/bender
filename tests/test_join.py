@@ -251,6 +251,49 @@ def test_is_joined_no_confunde_prompt_con_entrada():
     assert asyncio.run(_is_joined(_RealJoinedPage())) is True
 
 
+# --- fuera de la llamada (reunión 21: el anfitrión echó al bot) ------------
+class _RemovedPage:
+    """Sin controles de llamada, sin contador y sin sala de espera."""
+    def __init__(self): self.left = False
+    def is_closed(self): return False
+    async def content(self):
+        if self.left:
+            return "<html>Call has ended</html>"
+        return "<html>Removed from the call by the host | Return to meeting</html>"
+    def get_by_role(self, role, name=None):
+        outer = self
+        class L:
+            @property
+            def first(self): return self
+            async def click(self, timeout=None):
+                if name == "Leave call":
+                    outer.left = True
+        return L()
+    def locator(self, sel):
+        return self.get_by_role("button", name="x")
+
+
+def test_out_of_call_finaliza():
+    import app.worker as w
+    orig = w._SOLO_CHECK_SECONDS
+    w._SOLO_CHECK_SECONDS = 0.01
+    try:
+        page = _RemovedPage()
+        assert asyncio.run(_wfe(page, timeout_seconds=5, poll_seconds=0.01)) is True
+        assert page.left
+    finally:
+        w._SOLO_CHECK_SECONDS = orig
+
+
+def test_media_polish_done_detecta_estado_turn_on():
+    from app.worker import _media_polish_done
+
+    class P:
+        async def content(self):
+            return "<html>Turn on camera | Turn on microphone</html>"
+    assert asyncio.run(_media_polish_done(P())) is True
+
+
 def test_join_reknockea_en_dead_end():
     """Dead-end persistente: 3 knocks con wipe de identidad entre cada uno."""
     page = _DeadEndPage()
