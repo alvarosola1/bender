@@ -46,12 +46,15 @@ def _retry(fn, *, attempts: int = _MAX_RETRIES, label: str = "stt"):
 def _transcribe_whisper(path: Path, settings: Settings) -> str:
     if not settings.whisper_url or not settings.whisper_model:
         raise RuntimeError("WHISPER_URL/WHISPER_MODEL no configurados")
+    base = settings.whisper_url.rstrip("/")
+    if base.endswith("/v1"):
+        base = base[: -len("/v1")]
     headers = {"Authorization": f"Bearer {settings.whisper_api_key}"} if settings.whisper_api_key else {}
     data: dict = {"model": settings.whisper_model, "response_format": "text"}
     if settings.whisper_language and settings.whisper_language != "auto":
         data["language"] = settings.whisper_language
     with path.open("rb") as fh:
-        r = httpx.post(f"{settings.whisper_url}/v1/audio/transcriptions",
+        r = httpx.post(f"{base}/v1/audio/transcriptions",
                        files={"file": (path.name, fh)}, data=data, headers=headers, timeout=120)
     r.raise_for_status()
     return r.text.strip()

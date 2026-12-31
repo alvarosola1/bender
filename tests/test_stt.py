@@ -111,6 +111,29 @@ def test_whisper_backend_dispatch(tmp_path, monkeypatch):
     assert captured["kw"]["data"]["model"] == "m"
 
 
+def test_whisper_url_v1_suffix_deduped(tmp_path, monkeypatch):
+    """WHISPER_URL con /v1 final (override de UI) no produce /v1/v1/..."""
+    wav = tmp_path / "chunk.wav"
+    wav.write_bytes(b"RIFFxxxx")
+    captured = {}
+
+    class _R:
+        text = "ok"
+        headers = {"content-type": "text/plain"}
+
+        def raise_for_status(self):
+            pass
+
+    def _post(url, **kw):
+        captured["url"] = url
+        return _R()
+
+    monkeypatch.setattr(stt.httpx, "post", _post)
+    s = _settings(tmp_path, stt_backend="whisper", whisper_url="http://whisper.test:1/v1/")
+    assert stt.transcribe_chunk(wav, s) == "ok"
+    assert captured["url"] == "http://whisper.test:1/v1/audio/transcriptions"
+
+
 def test_unknown_backend_raises(tmp_path):
     wav = tmp_path / "chunk.wav"
     wav.write_bytes(b"RIFF")
