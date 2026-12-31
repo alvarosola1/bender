@@ -582,15 +582,18 @@ async def _teams_atomic_join(page, name: str) -> bool:
             }""",
             name,
         )
+        _log("atomic_join_js", result=result)
         if result is None:
             # El botón nunca apareció/habilitó y no estamos en el lobby.
             return False
         # Confirmación por polling (hasta 8 s): el click (este o un intento
         # anterior) puede tardar en llevar a sala de espera / in-call.
+        last_txt = ""
         for _ in range(16):
             await asyncio.sleep(0.5)
             try:
                 txt = (await page.evaluate("document.body.innerText"))[:600].lower()
+                last_txt = txt
             except Exception:
                 txt = ""
             if ("alguien le permitirá entrar" in txt
@@ -603,8 +606,10 @@ async def _teams_atomic_join(page, name: str) -> bool:
                     or "esperando a que se unan" in txt):
                 _log("atomic_join_confirmed", result=result)
                 return True
+        _log("atomic_join_unconfirmed", result=result, txt=last_txt[:140])
         return False
-    except Exception:
+    except Exception as e:
+        _log("atomic_join_exception", err=str(e)[:200])
         return False
 
 
