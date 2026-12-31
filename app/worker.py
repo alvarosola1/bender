@@ -111,9 +111,20 @@ async def _join(page, url: str, name: str, labels) -> None:
         attempt += 1
         _log("join_attempt", attempt=attempt)
         if await _click_join(page, labels):
-            await asyncio.sleep(1)
-            if await _is_joined(page):
-                return
+            # Tras el click pueden darse dos pantallas intermedias antes de
+            # entrar: el prompt de permisos de medios ("Allow microphone and
+            # camera", headless con fake devices) o el lobby de admission.
+            # Esperar hasta 60 s a que _is_joined confirme la entrada.
+            joined_deadline = loop.time() + 60
+            while loop.time() < joined_deadline:
+                if await _is_joined(page):
+                    return
+                try:
+                    await page.get_by_role("button", name="Allow microphone and camera").click(timeout=1500)
+                except Exception:
+                    pass
+                await asyncio.sleep(1)
+            raise RuntimeError("Bot pulsado pero la reunión no confirmó la entrada (lobby sin admitir o permisos bloqueados)")
         reason = await _dead_end_reason(page)
         if reason:
             raise RuntimeError(
