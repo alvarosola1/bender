@@ -351,7 +351,10 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
         await page.goto(url, wait_until="domcontentloaded", timeout=15000)
         # Meet renderiza el lobby ("Ask to join") ~2 s después del DOM; Teams
         # redirige (/meet → v2 → light-meetings) y pinta el pre-join a los ~9-16 s.
-        deadline = loop.time() + 30
+        # Meet ES (reunión 26): el green room se queda en "En preparación… Podrás
+        # unirte en un momento" y el CTA tarda >30 s en aparecer — con la ventana
+        # de 30 s el worker recargaba antes y el prepare nunca completaba.
+        deadline = loop.time() + 60
         joined = False
         while loop.time() < deadline:
             # El campo de nombre de Teams hidrata tarde (no existe en el DOM
@@ -408,11 +411,16 @@ async def _join_meet(page, context, url: str, name: str) -> None:
     # "Ask to join"/"Join now") y la nueva (preview + "Continue as guest").
     # Cubrir las tres; la del screenshot de join-fail/meeting-16 es "Continue
     # as guest" y el worker solo buscaba las otras dos → 5 knocks quemados.
-    await _join(page, context, url, name, ("Ask to join", "Join now", "Continue as guest"))
+    # Labels en ESPAÑOL también: con locale es-ES (reunión 26) Meet renderiza
+    # "Continuar como invitado"/"Únete ahora" y el worker no los encontraba.
+    await _join(page, context, url, name, ("Ask to join", "Join now", "Continue as guest",
+                                           "Continuar como invitado", "Únete ahora", "Unirse ahora", "Pedir unirse"))
 
 
 async def _join_teams(page, context, url: str, name: str) -> None:
-    await _join(page, context, url, name, ("Join now", "Join meeting"))
+    # Teams ES (reunión 27, CDP en vivo): el botón es "Unirse ahora" — con
+    # locale es-ES el worker solo buscaba "Join now" y no lo veía.
+    await _join(page, context, url, name, ("Join now", "Join meeting", "Unirse ahora", "Unirse a la reunión"))
 
 
 async def join_and_record(meeting_id: int, url: str) -> Path:
