@@ -34,6 +34,12 @@ _NOT_JOINED_MARKERS = (
     "se necesita permiso",
     "quieres que otras personas te vean",
     "permitir micrófono y cámara",
+    # Teams ES pre-join (reuniones 31/32): "Escriba su nombre" / "Escriba un
+    # nombre para unirse a la reunión" — el state JSON del HTML también
+    # contenido marcadores de joined → falso positivo antes de entrar.
+    "escriba su nombre",
+    "escriba un nombre",
+    "escriba tu nombre",
 )
 # Salas de espera (bot esperando admisión): durante la espera el contador de
 # participantes es 1 (solo el bot) pero NO debe disparar la salida automática.
@@ -185,10 +191,26 @@ async def _dead_end_reason(page) -> str | None:
 
 
 async def _fill_name(page, name: str) -> None:
+    # ES (Teams "Escriba su nombre" / Meet "Escribe tu nombre"): "nombre" NO
+    # contiene "name" como substring → el selector EN nunca casaba (reuniones
+    # 31/32: campo vacío → "Unirse ahora" deshabilitado → click no-op →
+    # falso positive de _is_joined desde el state JSON del HTML).
+    for selector in (
+        'input[aria-label*="nombre" i]', 'input[placeholder*="nombre" i]',
+        'input[aria-label*="name" i]', 'input[placeholder*="name" i]',
+    ):
+        try:
+            field = page.locator(selector).first
+            if await field.count() > 0:
+                await field.fill(name, timeout=3000)
+                return
+        except Exception:
+            continue
+    # Último recurso: el primer input de texto visible de la página.
     try:
-        field = page.locator('input[aria-label*="name" i], input[placeholder*="name" i]').first
+        field = page.locator('input[type="text"]:visible, input:not([type]):visible').first
         if await field.count() > 0:
-            await field.fill(name, timeout=5000)
+            await field.fill(name, timeout=3000)
     except Exception:
         pass
 
