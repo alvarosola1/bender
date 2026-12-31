@@ -367,6 +367,17 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
             # inicial): rellenarlo en cada iteración (idempotente: count() primero).
             if name:
                 await _fill_name(page, name)
+            # Dialog de permisos de medios (Meet ES: "¿Quieres que otras
+            # personas te vean y oigan en la reunión?"): se superpone al CTA
+            # y el click queda interceptado por el overlay (reunión 30:
+            # "no appeared" con "Solicitar unirse" delante). Despejarlo
+            # ANTES de buscar el botón de entrada.
+            for dismiss in ("Permitir micrófono y cámara", "Allow microphone and camera"):
+                try:
+                    await page.get_by_role("button", name=dismiss).first.click(timeout=800)
+                    break
+                except Exception:
+                    continue
             if await _click_join(page, labels):
                 # Tras el click: prompt de permisos de medios o lobby de
                 # admisión. Esperar hasta 60 s a que _is_joined confirme.
