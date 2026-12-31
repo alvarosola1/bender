@@ -165,9 +165,9 @@ async def _turn_off_camera(page) -> bool:
 # _wait_for_end solo termina con marcadores de "llamada finalizada"; si el
 # anfitrión se va y el bot sigue, la llamada no termina sola. Cada
 # _SOLO_CHECK_SECONDS se mira el contador de participantes; si lleva
-# _SOLO_STRIKES comprobaciones seguidas en ≤1 (solo el bot), se pulsa
-# "Salir de la llamada".
-_SOLO_CHECK_SECONDS = 30
+# _SOLO_STRIKES comprobaciones seguidas (3 × 10 s = 30 s) en ≤1 (solo el
+# bot), se pulsa "Salir de la llamada".
+_SOLO_CHECK_SECONDS = 10
 _SOLO_STRIKES = 3
 _LEAVE_LABELS = ("Leave call", "Salir de la llamada", "Salir", "Leave", "Hang up", "Colgar", "Terminate & leave", "Finalizar y salir")
 
