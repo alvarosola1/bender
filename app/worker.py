@@ -142,8 +142,16 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
     recorder = ChunkRecorder(meeting_id=meeting_id, data_dir=settings.data_dir, sink=settings.audio_sink, chunk_seconds=settings.record_chunk_seconds)
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage"])
+        # --disable-blink-features=AutomationControlled: sin esto Meet ve
+        # navigator.webdriver=true y rechaza el join ANTES del green room
+        # ("You can't join this video call", sin botón ni campo de nombre).
+        browser = await p.chromium.launch(headless=True, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"])
         context = await browser.new_context(permissions=[], user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        # Stealth adicional: webdriver undefined + window.chrome presente.
+        await context.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+            window.chrome = window.chrome || {runtime: {}};
+        """)
         page = await context.new_page()
         try:
             _log("permissions", meeting_id=meeting_id, granted=[])
