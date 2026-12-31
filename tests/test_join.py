@@ -192,6 +192,8 @@ from app.worker import _participant_count, _wait_for_end as _wfe
 class _CountPage:
     async def content(self):
         return "<html>En esta reunión (2) — Bender</html>"
+    async def evaluate(self, expr):
+        return "En esta reunión (2) — Bender"
 
 
 def test_participant_count_extrae_el_numero():
@@ -207,6 +209,10 @@ class _SoloPage:
         if self.left:
             return "<html>Call has ended</html>"
         return "<html>in call — Participantes 1</html>"
+    async def evaluate(self, expr):
+        if self.left:
+            return "Call has ended"
+        return "in call — Participantes 1"
     def get_by_role(self, role, name=None):
         outer = self
         class L:
