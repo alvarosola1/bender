@@ -541,6 +541,25 @@ async def _teams_atomic_join(page, name: str) -> bool:
     check único.
     """
     try:
+        # ESTABILIZAR la página antes del evaluate (reunión 52): Teams sigue
+        # redirigiendo (/meet → v2 → light-meetings → postbacks) DESPUÉS de
+        # que page.goto(domcontentloaded) retorna. Si el evaluate corre durante
+        # una navegación → "Execution context was destroyed" → el atomic join
+        # moría siempre (atomic_join_exception). Esperamos a que el pre-join
+        # esté renderizado (botón 'Unirse ahora' presente) y la red en reposo.
+        try:
+            await page.wait_for_selector(
+                "button:has-text('Unirse ahora'), button:has-text('Join now'), "
+                "button:has-text('Continuar sin audio')",
+                timeout=20000,
+            )
+        except Exception:
+            pass
+        try:
+            await page.wait_for_load_state("networkidle", timeout=5000)
+        except Exception:
+            pass
+        await asyncio.sleep(1)
         result = await page.evaluate(
             """async (name) => {
                 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
