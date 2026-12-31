@@ -225,10 +225,35 @@ async def _dead_end_reason(page) -> str | None:
 
 
 async def _fill_name(page, name: str) -> None:
+    # Teams light-meetings es React controlado: el .fill() de Playwright no
+    # siempre actualiza su estado (reuniones 39/40: 'Unirse ahora' quedó
+    # disabled con el valor vacío pese al fill). El setter nativo vía JS +
+    # eventos input/change/keyup es lo verificado por CDP en la 40 (el botón
+    # se habilita al instante). Fallback: selectores Playwright clásicos.
     # ES (Teams "Escriba su nombre" / Meet "Escribe tu nombre"): "nombre" NO
     # contiene "name" como substring → el selector EN nunca casaba (reuniones
     # 31/32: campo vacío → "Unirse ahora" deshabilitado → click no-op →
     # falso positive de _is_joined desde el state JSON del HTML).
+    try:
+        filled = await page.evaluate(
+            """(name) => {
+                const inp = [...document.querySelectorAll('input')].find(
+                    x => x.offsetParent !== null && x.type === 'text');
+                if (!inp) return null;
+                const setter = Object.getOwnPropertyDescriptor(
+                    window.HTMLInputElement.prototype, 'value').set;
+                setter.call(inp, name);
+                inp.dispatchEvent(new Event('input', {bubbles: true}));
+                inp.dispatchEvent(new Event('change', {bubbles: true}));
+                inp.dispatchEvent(new KeyboardEvent('keyup', {bubbles: true}));
+                return inp.value;
+            }""",
+            name,
+        )
+    except Exception:
+        filled = None
+    if filled == name:
+        return
     for selector in (
         'input[aria-label*="nombre" i]', 'input[placeholder*="nombre" i]',
         'input[aria-label*="name" i]', 'input[placeholder*="name" i]',
