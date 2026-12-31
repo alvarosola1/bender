@@ -512,12 +512,31 @@ async def _teams_atomic_join(page, name: str) -> bool:
     click → 'no appeared' ×5 (el worker nunca veía el botón habilitado).
     Solución: bucle dentro del evaluate que reintenta el click cada 250 ms
     hasta 12 s — en cuanto React habilita el botón, el click engancha.
-    Verificado por CDP: fill → botón disabled → 250 ms después enabled →
-    click → sala de espera."""
+
+    OJO A LA CONFIRMACIÓN (reunión 50): el click puede llevar a la sala de
+    espera CON RETARSO (más de 2.5 s). Un check único a los 2.5 s se perdía
+    la transición → devolvía False → en la siguiente iteración el bucle de
+    retry se gastaba 12 s buscando un botón que ya no existe (la página ya
+    era el lobby) sin comprobar nunca '¿ya estoy en el lobby?' → nunca
+    confirmaba → 'no appeared' ×5. Solución: (1) el JS comprueba al inicio y
+    en cada iteración si YA estamos en sala de espera / in-call ('already');
+    (2) la confirmación es un polling de hasta 8 s (16 × 500 ms), no un
+    check único.
+    """
     try:
-        await page.evaluate(
+        result = await page.evaluate(
             """async (name) => {
                 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+                const already = () => {
+                    const t = document.body.innerText.toLowerCase();
+                    return t.includes('alguien le permitirá entrar')
+                        || t.includes('sala de espera')
+                        || t.includes('will let you in')
+                        || t.includes('leave call')
+                        || t.includes('esperando a que se unan')
+                        || t.includes('abandonar la llamada');
+                };
+                if (already()) return 'already';
                 const inp = [...document.querySelectorAll('input')].find(
                     x => x.offsetParent !== null && x.type === 'text');
                 if (inp) {
@@ -533,6 +552,7 @@ async def _teams_atomic_join(page, name: str) -> bool:
                 // los clicks de botones disabled, así que reintentamos hasta
                 // que 'Unirse ahora' (o el fallback) esté habilitado.
                 for (let i = 0; i < 48; i++) {
+                    if (already()) return 'already';
                     const btn = [...document.querySelectorAll('button')].find(
                         b => (b.innerText || '').trim() === 'Unirse ahora');
                     if (btn && !btn.disabled) { btn.click(); return 'join'; }
@@ -545,19 +565,28 @@ async def _teams_atomic_join(page, name: str) -> bool:
             }""",
             name,
         )
-        # Éxito = la página dejó de ser el pre-join (sala de espera o call).
-        await asyncio.sleep(2.5)
-        try:
-            txt = (await page.evaluate("document.body.innerText"))[:600].lower()
-        except Exception:
-            txt = ""
-        return ("alguien le permitirá entrar" in txt
-                or "will let" in txt
-                or "unirse a la reunión" in txt
-                or "ha entrado" in txt
-                or "sala de espera" in txt
-                or "leave call" in txt
-                or "abandonar la llamada" in txt)
+        if result is None:
+            # El botón nunca apareció/habilitó y no estamos en el lobby.
+            return False
+        # Confirmación por polling (hasta 8 s): el click (este o un intento
+        # anterior) puede tardar en llevar a sala de espera / in-call.
+        for _ in range(16):
+            await asyncio.sleep(0.5)
+            try:
+                txt = (await page.evaluate("document.body.innerText"))[:600].lower()
+            except Exception:
+                txt = ""
+            if ("alguien le permitirá entrar" in txt
+                    or "will let" in txt
+                    or "unirse a la reunión" in txt
+                    or "ha entrado" in txt
+                    or "sala de espera" in txt
+                    or "leave call" in txt
+                    or "abandonar la llamada" in txt
+                    or "esperando a que se unan" in txt):
+                _log("atomic_join_confirmed", result=result)
+                return True
+        return False
     except Exception:
         return False
 
