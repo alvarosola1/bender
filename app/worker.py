@@ -480,14 +480,24 @@ async def _teams_atomic_join(page, name: str) -> bool:
     página (sala de espera / in-call), no por el return del JS.
 
     OJO AL CLICK (reunión 44): el listener de 'Unirse ahora' de Teams solo
-    responde a CLICKS SINTÉTICOS (.click() del DOM). Los eventos de ratón
+    responde a CLICKS SINTETICOS (.click() del DOM). Los eventos de ratón
     de CDP (Input.dispatchMouseEvent, los que emite locator.click() de
     Playwright) los descarta → el botón no hace nada. Por eso el click va
     DENTRO del propio evaluate (btn.click()), verificado por CDP: js-click
-    → 'Hola, Bender. Alguien le permitirá entrar en breve.' al instante."""
+    → 'Hola, Bender. Alguien le permitirá entrar en breve.' al instante.
+
+    OJO AL TIMING (reunión 49, revisión completa): Teams HABILITA el botón
+    un re-render DESPUÉS de que el input reciba el valor (React controlado).
+    Fill + click en el mismo tick → botón aún disabled → el DOM descarta el
+    click → 'no appeared' ×5 (el worker nunca veía el botón habilitado).
+    Solución: bucle dentro del evaluate que reintenta el click cada 250 ms
+    hasta 12 s — en cuanto React habilita el botón, el click engancha.
+    Verificado por CDP: fill → botón disabled → 250 ms después enabled →
+    click → sala de espera."""
     try:
         await page.evaluate(
-            """(name) => {
+            """async (name) => {
+                const sleep = (ms) => new Promise(r => setTimeout(r, ms));
                 const inp = [...document.querySelectorAll('input')].find(
                     x => x.offsetParent !== null && x.type === 'text');
                 if (inp) {
@@ -498,12 +508,19 @@ async def _teams_atomic_join(page, name: str) -> bool:
                     inp.dispatchEvent(new Event('change', {bubbles: true}));
                     inp.dispatchEvent(new KeyboardEvent('keyup', {bubbles: true}));
                 }
-                const btn = [...document.querySelectorAll('button')].find(
-                    b => (b.innerText || '').trim() === 'Unirse ahora');
-                if (btn) { btn.click(); return 'join'; }
-                const alt = [...document.querySelectorAll('button')].find(
-                    b => /Continuar sin audio|Continue without/i.test(b.innerText || ''));
-                if (alt) { alt.click(); return 'alt'; }
+                // Reintentar el click hasta 12 s: el botón se habilita con
+                // retardo (re-render React posterior al fill). El DOM descarta
+                // los clicks de botones disabled, así que reintentamos hasta
+                // que 'Unirse ahora' (o el fallback) esté habilitado.
+                for (let i = 0; i < 48; i++) {
+                    const btn = [...document.querySelectorAll('button')].find(
+                        b => (b.innerText || '').trim() === 'Unirse ahora');
+                    if (btn && !btn.disabled) { btn.click(); return 'join'; }
+                    const alt = [...document.querySelectorAll('button')].find(
+                        b => /Continuar sin audio|Continue without/i.test(b.innerText || ''));
+                    if (alt && !alt.disabled) { alt.click(); return 'alt'; }
+                    await sleep(250);
+                }
                 return null;
             }""",
             name,
