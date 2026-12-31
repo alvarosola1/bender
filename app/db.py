@@ -55,6 +55,13 @@ def set_job(data_dir, meeting_id, status, last_error=None, *, increment=False):
 def get_job(data_dir, meeting_id):
     with _connect(data_dir) as conn:
         conn.row_factory=sqlite3.Row; return dict(row) if (row:=conn.execute('SELECT * FROM pipeline_jobs WHERE meeting_id = ?', (meeting_id,)).fetchone()) else None
+def mark_orphans_error(data_dir, message):
+    """Meetings colgados en pending/processing al arrancar (el worker moría con
+    el cgroup de systemd en un restart): pasan a error con el motivo."""
+    with _connect(data_dir) as conn:
+        cur=conn.execute("UPDATE meetings SET status='error', error_message=?, updated_at=? WHERE status IN ('pending','processing')",(message,now_iso())); n=cur.rowcount
+    if n: _rebuild_fts(_connect(data_dir))
+    return n
 def get_settings_map(data_dir):
     with _connect(data_dir) as conn: return {k:v for k,v in conn.execute('SELECT key,value FROM settings').fetchall()}
 def set_setting(data_dir, key, value):

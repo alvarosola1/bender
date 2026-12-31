@@ -71,6 +71,58 @@ def _startup_check_db() -> None:
         log.error("startup: no se pudo abrir bender.db (cwd=%s, DATA_DIR=%r, BENDER_DATA_DIR=%r): %s", os.getcwd(), os.getenv("DATA_DIR"), os.getenv("BENDER_DATA_DIR"), exc)
 
 
+def _process_job_files(jobs_dir: Path, settings) -> int:
+    """Consume data/jobs/*.json: el worker los escribe al terminar de grabar;
+    aquí se ejecuta transcripción+resumen (idempotente) y se borra el fichero.
+    Sin este consumidor, una reunión grabada se quedaba en 'processing' para
+    siempre (nadie llamaba al pipeline)."""
+    n = 0
+    for f in sorted(jobs_dir.glob("*.json")):
+        try:
+            mid = int(f.stem)
+        except ValueError:
+            continue
+        log.info("jobs_poller: procesando meeting %s", mid)
+        try:
+            pipeline.process_meeting(mid, settings)
+        except Exception as exc:  # noqa: BLE001
+            log.error("jobs_poller: meeting %s: %s", mid, exc)
+        try:
+            f.unlink()
+        except Exception:  # noqa: BLE001
+            pass
+        n += 1
+    return n
+
+
+async def _jobs_poller() -> None:
+    settings = get_settings()
+    jobs_dir = settings.data_dir / "jobs"
+    while True:
+        try:
+            jobs_dir.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(_process_job_files, jobs_dir, settings)
+        except Exception as exc:  # noqa: BLE001
+            log.error("jobs_poller: %s", exc)
+        await asyncio.sleep(15)
+
+
+@app.on_event("startup")
+async def _startup_recover_and_poll() -> None:
+    # 1) Recuperación de huérfanos: el worker es subprocess de uvicorn y muere
+    #    con el cgroup en un restart → meetings en pending/processing nunca
+    #    terminarían solos. Al arrancar, ninguno puede estar vivo: a error.
+    settings = get_settings()
+    try:
+        n = db.mark_orphans_error(settings.data_dir, "Interrumpida: el servicio se reinició durante el join/grabación")
+        if n:
+            log.info("startup: %s meeting(s) huérfano(s) marcados como error", n)
+    except Exception as exc:  # noqa: BLE001
+        log.error("startup: recuperación de huérfanos: %s", exc)
+    # 2) Consumidor de jobs grabados.
+    asyncio.create_task(_jobs_poller())
+
+
 @app.get("/login")
 def login_page(request: Request):
     if _valid_session(request):
