@@ -1,4 +1,4 @@
-"""Pipeline post-grabación: Whisper remoto + resumen LLM + persistencia.
+"""Pipeline post-grabación: STT (whisper remoto | tinyasr embebido) + resumen LLM + persistencia.
 
 Contratos: docs/CONTRACTS.md (env y esquema de meetings) + tabla pipeline_jobs
 añadida en app/db.py. Sin red externa en los tests: httpx se parchea.
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from . import db
+from . import db, stt
 from .config import Settings, get_settings
 
 _MAX_RETRIES = 3
@@ -87,20 +87,8 @@ def split_audio(path: Path, dest_dir: Path, chunk_seconds: int = 1500) -> list[P
 
 
 def _transcribe_one(path: Path, settings: Settings) -> str:
-    def _do() -> str:
-        if not settings.whisper_url or not settings.whisper_model:
-            raise RuntimeError("WHISPER_URL/WHISPER_MODEL no configurados")
-        headers = {"Authorization": f"Bearer {settings.whisper_api_key}"} if settings.whisper_api_key else {}
-        data: dict = {"model": settings.whisper_model, "response_format": "text"}
-        if settings.whisper_language and settings.whisper_language != "auto":
-            data["language"] = settings.whisper_language
-        with path.open("rb") as fh:
-            r = httpx.post(f"{settings.whisper_url}/v1/audio/transcriptions", files={"file": (path.name, fh)}, data=data,
-                           headers=headers, timeout=120)
-        r.raise_for_status()
-        text = r.text.strip() if "text" in r.headers.get("content-type", "") or r.text.strip() else r.text.strip()
-        return text.strip()
-    return _retry(_do, label="whisper")
+    """Un chunk → texto, con el backend de STT_BACKEND (whisper remoto | tinyasr embebido)."""
+    return stt.transcribe_chunk(path, settings)
 
 
 def transcribe_file(path: Path, settings: Settings, *, chunk_seconds: int | None = None) -> str:
