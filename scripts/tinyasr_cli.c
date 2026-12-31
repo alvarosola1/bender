@@ -240,7 +240,7 @@ int main(int argc, char **argv) {
     free(wav.samples);
 
     if (as_json) {
-        printf("{\"text\": ");
+        fputs("{\"text\": \"", stdout);
         /* escapa el texto acumulado */
         for (size_t i = 0; i < acc_len; i++) {
             char c = acc[i];
@@ -249,8 +249,10 @@ int main(int argc, char **argv) {
             else if ((unsigned char)c < 0x20) printf("\\u%04x", c);
             else putchar(c);
         }
-        printf(", \"lang\": \"%s\", \"audio_seconds\": %.3f, \"load_seconds\": %.3f, \"infer_seconds\": %.3f, \"rtf\": %.4f}\n",
-               lang, wav.seconds, t_load, t_inf, wav.seconds > 0 ? t_inf / wav.seconds : 0.0);
+        fputs("\", \"lang\": \"", stdout);
+        fputs(lang, stdout);
+        printf("\", \"audio_seconds\": %.3f, \"load_seconds\": %.3f, \"infer_seconds\": %.3f, \"rtf\": %.4f}\n",
+               wav.seconds, t_load, t_inf, wav.seconds > 0 ? t_inf / wav.seconds : 0.0);
     } else {
         printf("%s\n", acc);
     }
