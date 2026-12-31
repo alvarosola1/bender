@@ -63,6 +63,22 @@ _SOLO_WAITING_MARKERS = (
     "te admitan",
     "waiting for the organizer",
     "esperando a que",
+    # IN-CALL con la sala vacía (reunión 48): Teams muestra "Esperando a que
+    # se unan otros usuarios" — NO es una sala de espera, es el estado del
+    # call con 1 participante (el bot). El contador de participantes solo
+    # aparece con el panel "Gente" abierto → count=None → el worker se
+    # quedaba colgado para siempre. Este marcador in-call NO debe bloquear
+    # el chequeo de salida sola: se trata como "sin contador" (out_strikes).
+)
+# Marcadores de "sala de espera REAL" (pre-admisión): sí bloquean la salida.
+_SOLO_BLOCKING_MARKERS = (
+    "let you in shortly",
+    "be able to join in just a moment",
+    "someone will let you in",
+    "sala de espera",
+    "te admitan",
+    "alguien le permitirá entrar",
+    "waiting for the organizer",
 )
 
 
@@ -138,7 +154,10 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
                 await _polish_media_once(page)
         if now - last_solo_check >= _SOLO_CHECK_SECONDS:
             last_solo_check = now
-            if not any(m in text for m in _SOLO_WAITING_MARKERS):
+            # Sala de espera REAL (pre-admisión) → no chequear. "Esperando a
+            # que se unan otros usuarios" (in-call, sala vacía) NO bloquea:
+            # sin contador → out_strikes → salida sola (reunión 48).
+            if not any(m in text for m in _SOLO_BLOCKING_MARKERS):
                 count = await _participant_count(page)
                 if count is not None and count <= 1:
                     # Solo el bot en la llamada → irse.
@@ -155,6 +174,20 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
                     solo_strikes = 0
                     if out_strikes >= _SOLO_STRIKES:
                         _log("out_of_call", strikes=out_strikes)
+                        await _click_leave(page)
+                        return True
+                elif count is None:
+                    # Sin contador PERO con controles de llamada (barra in-call
+                    # de Teams: "Salir" visible): el panel "Gente" está cerrado
+                    # y no hay forma de leer el contador. "Esperando a que se
+                    # unan otros usuarios" (sala vacía, reunión 48) → contar
+                    # strikes igual: si lleva 3 chequeos sin contador y sin
+                    # nadie más → irse.
+                    out_strikes += 1
+                    solo_strikes = 0
+                    if out_strikes >= _SOLO_STRIKES:
+                        _log("out_of_call", strikes=out_strikes,
+                             reason="no_counter_in_call")
                         await _click_leave(page)
                         return True
                 else:
