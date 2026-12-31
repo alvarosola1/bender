@@ -114,15 +114,25 @@ def _validate_summary(obj) -> dict:
     for it in (obj.get("action_items") if isinstance(obj.get("action_items"), list) else []):
         if isinstance(it, dict) and "text" in it:
             items.append({"text": str(it["text"]), "assignee": it.get("assignee") if isinstance(it.get("assignee"), str) else None})
+    said = []
+    for it in (obj.get("who_said_what") if isinstance(obj.get("who_said_what"), list) else []):
+        if isinstance(it, dict) and "point" in it:
+            said.append({"speaker": str(it.get("speaker") or ""), "point": str(it["point"])[:400]})
     return {"title": title, "participants": _str_list(obj.get("participants")),
             "key_points": _str_list(obj.get("key_points")), "decisions": _str_list(obj.get("decisions")),
-            "action_items": items}
+            "who_said_what": said, "action_items": items}
 
 
-def summarize(transcript: str, settings: Settings) -> dict:
-    """LLM OpenAI-compatible. Respuesta JSON única, en el idioma de la reunión."""
+def summarize(transcript: str, settings: Settings, participants: list[str] | None = None) -> dict:
+    """LLM OpenAI-compatible. Respuesta JSON única, en el idioma de la reunión.
+    ``participants``: lista real capturada de la plataforma (el worker abre el
+    panel de gente al entrar) — alimenta el prompt para no inventar asistentes."""
     if not settings.llm_base_url or not settings.llm_model or not settings.llm_api_key:
         raise RuntimeError("LLM_BASE_URL/LLM_MODEL/LLM_API_KEY no configurados")
+    part_txt = ""
+    if participants:
+        part_txt = ("\nParticipantes REALES de la reunión (capturados de la plataforma, no los inventes): "
+                    + ", ".join(participants) + ".")
     def _do() -> dict:
         r = httpx.post(f"{settings.llm_base_url}/chat/completions",
                        headers={"Authorization": f"Bearer {settings.llm_api_key}"},
@@ -131,11 +141,14 @@ def summarize(transcript: str, settings: Settings) -> dict:
                              "messages": [
                                  {"role": "system", "content": "Eres un asistente que resume reuniones. Responde ÚNICAMENTE con un objeto JSON válido, sin texto extra. Mantén el idioma de la transcripción."},
                                  {"role": "user", "content": (
-                                     "Resume la siguiente transcripción. Devuelve exactamente este JSON: "
+                                     "Resume la siguiente transcripción de una reunión (acta). Devuelve exactamente este JSON: "
                                      '{"title": string (máx. 120 caracteres), "participants": [string], '
                                      '"key_points": [string], "decisions": [string], '
-                                     '"action_items": [{"text": string, "assignee": string|null}]}. '
-                                     "No inventes participantes ni decisiones.\n\n" + transcript)}]},
+                                     '"who_said_what": [{"speaker": string, "point": string}], '
+                                     '"action_items": [{"text": string, "assignee": string|null}]}.\n'
+                                     "- participants: los asistentes que estuvieron en la reunión (usa la lista real si se da; si no, los que se deduzcan de la transcripción).\n"
+                                     "- who_said_what: quién ha dicho qué — cuando la transcripción permita identificar hablantes (nombres mencionados, turnos); si no se puede atribuir con fiabilidad, deja la lista vacía.\n"
+                                     "- No inventes participantes ni decisiones.\n" + part_txt + "\n\n" + transcript)}]},
                        timeout=120)
         r.raise_for_status()
         content = r.json()["choices"][0]["message"]["content"].strip()
@@ -174,7 +187,12 @@ def process_meeting(meeting_id: int, settings: Settings | None = None) -> dict:
             tpath.write_text(transcript, encoding="utf-8")
             db.update_meeting(settings.data_dir, meeting_id, transcript_path=str(tpath), transcript_text=transcript)
         db.set_job(settings.data_dir, meeting_id, "summarizing")
-        summary = summarize(transcript, settings)
+        participants = None
+        try:
+            participants = json.loads(row["participants"]) if row.get("participants") else None
+        except Exception:
+            participants = None
+        summary = summarize(transcript, settings, participants=participants)
         db.update_meeting(settings.data_dir, meeting_id, title=summary["title"], summary=json.dumps(summary, ensure_ascii=False),
                           status="done", error_message=None)
         db.set_job(settings.data_dir, meeting_id, "done")

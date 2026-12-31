@@ -26,7 +26,11 @@ def now_iso(tz_name='Europe/Madrid'):
     try: return datetime.now(ZoneInfo(tz_name)).isoformat()
     except Exception: return datetime.now().isoformat()
 def init_db(data_dir=None):
-    with sqlite3.connect(db_path(data_dir)) as conn: conn.executescript(SCHEMA); _rebuild_fts(conn)
+    with sqlite3.connect(db_path(data_dir)) as conn: conn.executescript(SCHEMA)
+    with sqlite3.connect(db_path(data_dir)) as conn:
+        try: conn.execute("ALTER TABLE meetings ADD COLUMN participants TEXT")  # lista JSON capturada al entrar
+        except Exception: pass
+        _rebuild_fts(conn)
 def _connect(data_dir):
     init_db(data_dir); return sqlite3.connect(db_path(data_dir))
 def insert_pending(data_dir, provider, url, bot_name):
@@ -34,7 +38,7 @@ def insert_pending(data_dir, provider, url, bot_name):
     with _connect(data_dir) as conn:
         cur=conn.execute("INSERT INTO meetings (provider,url,status,bot_display_name,created_at,updated_at) VALUES (?,?,'pending',?,?,?)",(provider,url,bot_name,ts,ts)); mid=int(cur.lastrowid); _rebuild_fts(conn); return mid
 def update_meeting(data_dir, meeting_id, **fields):
-    allowed={'status','started_at','ended_at','audio_path','title','error_message','transcript_path','transcript_text','summary','language'}
+    allowed={'status','started_at','ended_at','audio_path','title','error_message','transcript_path','transcript_text','summary','language','participants'}
     updates={k:v for k,v in fields.items() if k in allowed}
     if not updates: return
     updates['updated_at']=now_iso(); cols=', '.join(f'{k} = ?' for k in updates)
