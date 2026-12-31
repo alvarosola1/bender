@@ -158,6 +158,14 @@ LLM_TEMPERATURE=0.2
 LLM_MAX_TOKENS=1024
 WHISPER_CHUNK_SECONDS=1500
 MAX_MEETING_MINUTES=240
+STT_BACKEND=tinyasr
+TINYASR_CLI=/opt/bender/bin/tinyasr_cli
+TINYASR_MODELS_DIR=/opt/bender/models
+TINYASR_LANGUAGE=es
+TINYASR_BEAM=4
+TINYASR_THREADS=0
+TINYASR_PARA=true
+TINYASR_TIMEOUT_SECONDS=1800
 PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 EOF
 }
@@ -408,6 +416,18 @@ INSTALL_EOF
       || $INSTALL_DIR/.venv/bin/python -m playwright install --with-deps chromium
   "
 
+  # Motor STT TinyASR embebido (idempotente: si ya está instalado, sale rápido).
+  # Se instala salvo que el .env pida explícitamente whisper (rollback).
+  local stt_backend
+  stt_backend="$(pct exec "$CTID" -- grep -E '^STT_BACKEND=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2 || true)"
+  if [[ "$stt_backend" != "whisper" ]]; then
+    msg_info "Instalando motor STT TinyASR embebido…"
+    pct exec "$CTID" -- bash "$INSTALL_DIR/scripts/install-tinyasr.sh" \
+      || msg_warn "install-tinyasr.sh falló; Bender usará whisper hasta resolverlo (revisa con: pct exec $CTID -- bash $INSTALL_DIR/scripts/install-tinyasr.sh)"
+  else
+    msg_info "STT_BACKEND=whisper: se omite la instalación de TinyASR (rollback)"
+  fi
+
   # .env dentro del CT (salvo que se conserve el existente)
   if [[ "$keep_env" == "0" ]]; then
     pct push "$CTID" "$env_src" "$INSTALL_DIR/.env" --perms 640
@@ -521,7 +541,8 @@ Uso: bender-pct.sh <subcomando> [--env FILE] [-y|--force]
 
   create     Crea el CT (con bind mount de datos) y despliega Bender nativo.
   recreate   Destruye el CT (conserva los datos del host) y lo recrea + despliega.
-  deploy     (Re)instala la app dentro del CT: código, venv, Chromium y systemd.
+  deploy     (Re)instala la app dentro del CT: código, venv, Chromium, motor
+             TinyASR y systemd.
   start      Arranca el CT y los servicios.
   stop       Para los servicios y apaga el CT.
   restart    Reinicia los servicios (y el CT si está parado).

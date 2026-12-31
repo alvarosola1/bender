@@ -1,25 +1,57 @@
 # Bender
 
 Bot que entra en reuniones de Google Meet y Microsoft Teams por enlace, escucha
-únicamente (sin cámara ni micrófono), graba el audio, lo transcribe con un
-servidor Whisper remoto y genera un resumen con un LLM. Guarda el histórico en
-SQLite y lo expone por una web de administración y por MCP.
+únicamente (sin cámara ni micrófono), graba el audio, lo transcribe con
+**TinyASR** (motor embebido en el propio contenedor, sin servidor ni red) y
+genera un resumen con un LLM. Guarda el histórico en SQLite y lo expone por una
+web de administración y por MCP.
+
+El backend de transcripción es configurable (`STT_BACKEND`): `tinyasr`
+(embebido, por defecto tras la instalación del motor) o `whisper` (servidor
+remoto compatible con la API de OpenAI, para rollback).
 
 ## Requisitos
 
 - Docker con `docker compose` v2 (para despliegue directo) o
 - Proxmox (para el helper `scripts/bender-pct.sh`, que crea un LXC Ubuntu 24.04
   con Bender **nativo** —venv + systemd, sin Docker dentro del contenedor).
-- Un servidor Whisper compatible con la API de OpenAI
-  (`POST /v1/audio/transcriptions`) y un LLM compatible con OpenAI
-  (`POST /v1/chat/completions`), accesibles desde el contenedor.
+- Un LLM compatible con OpenAI (`POST /v1/chat/completions`), accesible desde
+  el contenedor.
+- Solo si se usa el backend `whisper` (rollback): un servidor Whisper
+  compatible con la API de OpenAI (`POST /v1/audio/transcriptions`).
+
+## Transcripción: TinyASR
+
+Bender transcribe con [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)
+([código](https://github.com/dkaraush/tinyasr)): librería Rust (Zipformer INT4,
+GPLv3+) con C API, embebida en el despliegue de Bender a través de
+`tinyasr_cli` (wrapper C sobre `include/tinyasr.h`), invocada como subproceso
+dentro del mismo contenedor. Sin servidor ni red. Pack de idiomas ~31 MiB
+(`en-es-it-pt`), RAM de trabajo ~75–90 MiB, CPU-only. TinyASR no autodetecta
+idioma: se fija con `TINYASR_LANGUAGE` (un idioma por reconocimiento).
+
+Instalación del motor (idempotente; compila la toolchain Rust + libtinyasr y
+descarga los modelos):
+
+```bash
+# Dentro del CT (root):
+bash scripts/install-tinyasr.sh
+# O desde el host Proxmox:
+pct exec 120 -- bash /opt/bender/scripts/install-tinyasr.sh
+```
+
+Deja `/opt/bender/bin/tinyasr_cli`, `/opt/bender/models/*.tzf` (+ VAD, tinypar,
+tinylid) y la fuente en `/opt/tinyasr-src`. Activación: `STT_BACKEND=tinyasr`
+en `.env` o en la UI de configuración, y reiniciar Bender. Rollback:
+`STT_BACKEND=whisper` + reinicio (el servidor Whisper debe estar configurado
+con las variables `WHISPER_*`).
 
 ## Quickstart (Docker)
 
 ```bash
 git clone https://github.com/alvarosola1/bender.git
 cd bender
-cp .env.example .env   # rellena ADMIN_PASSWORD, WHISPER_*, LLM_*, MCP_AUTH_TOKEN
+cp .env.example .env   # rellena ADMIN_PASSWORD, LLM_*, MCP_AUTH_TOKEN (y STT_BACKEND)
 docker compose up -d --build
 curl http://localhost:8000/healthz
 ```
@@ -38,7 +70,7 @@ git clone https://github.com/alvarosola1/bender.git
 cd bender
 python3 -m venv .venv
 .venv/bin/python -m pip install -e . pytest httpx
-cp .env.example .env   # rellena ADMIN_PASSWORD, WHISPER_* y LLM_*
+cp .env.example .env   # rellena ADMIN_PASSWORD, LLM_* y STT_BACKEND
 # Carga las variables de .env y arranca en una terminal:
 set -a; . ./.env; set +a
 DATA_DIR=./data .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -92,8 +124,16 @@ del CT.
 |---|---|---|---|
 | `ADMIN_USER` | Sí | `admin` | Usuario de la web |
 | `ADMIN_PASSWORD` | Sí | — | Contraseña de la web |
-| `WHISPER_URL` | Sí | — | Base del servidor Whisper (sin `/v1/...`) |
-| `WHISPER_MODEL` | Sí | — | Modelo Whisper |
+| `STT_BACKEND` | No | `whisper` | Backend de transcripción: `tinyasr` (embebido) o `whisper` (remoto, rollback) |
+| `TINYASR_CLI` | No | `/opt/bender/bin/tinyasr_cli` | Ruta del ejecutable tinyasr_cli |
+| `TINYASR_MODELS_DIR` | No | `/opt/bender/models` | Directorio con los modelos TinyASR (*.tzf + silero_vad.onnx) |
+| `TINYASR_LANGUAGE` | No | `es` | Idioma que transcribe TinyASR (no autodetecta idioma) |
+| `TINYASR_BEAM` | No | `4` | Beam width (1 = greedy más rápido; 4 = precisión) |
+| `TINYASR_THREADS` | No | `0` | Hilos de TinyASR (0 = los decida la librería) |
+| `TINYASR_PARA` | No | `true` | Activa tinypar (puntuación y párrafos) |
+| `TINYASR_TIMEOUT_SECONDS` | No | `1800` | Timeout por fragmento de TinyASR |
+| `WHISPER_URL` | Solo whisper | — | Base del servidor Whisper (sin `/v1/...`) |
+| `WHISPER_MODEL` | Solo whisper | — | Modelo Whisper |
 | `WHISPER_API_KEY` | No | vacío | Clave Whisper |
 | `WHISPER_LANGUAGE` | No | `auto` | Idioma forzado o `auto` |
 | `LLM_BASE_URL` | Sí | — | Base OpenAI-compatible |
@@ -133,8 +173,11 @@ puede solicitar con `POST /api/cleanup`.
   status` y `./scripts/bender-pct.sh logs` (journal de `bender.service`).
 - El bot no entra: comprueba que `MEET_ENABLED`/`TEAMS_ENABLED` están
   activos y que la sesión del navegador no haya caducado.
-- Error de Whisper/LLM: verifica `WHISPER_URL`, `LLM_BASE_URL` y claves
-  desde dentro del contenedor.
+- Error de transcripción: con `STT_BACKEND=tinyasr`, comprueba que
+  `/opt/bender/bin/tinyasr_cli` existe y hay un `.tzf` en `TINYASR_MODELS_DIR`
+  (reinstala con `scripts/install-tinyasr.sh`). Con `whisper`, verifica
+  `WHISPER_URL` desde dentro del contenedor. Error de LLM: verifica
+  `LLM_BASE_URL` y claves.
 
 Ver también `docs/ARCHITECTURE.md`, `docs/CONTRACTS.md` y
 `docs/TESTING.md`. El flujo de unión y cómo probarlo está en
