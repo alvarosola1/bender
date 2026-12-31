@@ -18,6 +18,17 @@ def _log(event: str, **fields) -> None:
 
 _END_MARKERS = ("call ended", "you have left", "call has ended", "llamada finalizada", "has ended")
 _JOINED_MARKERS = ("leave call", "abandonar la llamada", "microphone", "micrófono", "camera", "cámara")
+# Estados PRE-join que contaminan los marcadores positivos (la barra de
+# controles del preview de Meet dice "Turn off microphone/camera" y el prompt
+# de medios dice "Permission needed" ANTES de entrar): si aparecen, aún no
+# se ha entrado aunque "microphone"/"camera" estén presentes.
+_NOT_JOINED_MARKERS = (
+    "permission needed",
+    "do you want people to see and hear you",
+    "allow microphone and camera",
+    "continue as guest",
+    "sign in with google",
+)
 # Salas de espera (bot esperando admisión): durante la espera el contador de
 # participantes es 1 (solo el bot) pero NO debe disparar la salida automática.
 _SOLO_WAITING_MARKERS = (
@@ -86,6 +97,13 @@ async def _is_joined(page) -> bool:
     try:
         text = (await page.content()).lower()
     except Exception:
+        return False
+    # Falsos positivos de la reunion 18: la barra de controles del preview de
+    # Meet ("Turn off microphone (ctrl + d)", "Turn off camera") contiene
+    # "microphone"/"camera" ANTES de unirse, y el prompt de medios
+    # ("Permission needed", "Do you want people to see and hear you?")
+    # también. Si alguno de esos estados está presente, aún no se ha entrado.
+    if any(m in text for m in _NOT_JOINED_MARKERS):
         return False
     return any(m in text for m in _JOINED_MARKERS)
 
@@ -248,6 +266,10 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
                 joined_deadline = loop.time() + 60
                 cam_deadline = None
                 while loop.time() < joined_deadline:
+                    # 1) ¿Join confirmado? _is_joined ya excluye el preview y
+                    #    el prompt de medios con _NOT_JOINED_MARKERS (bug de la
+                    #    reunión 18: "microphone" de la barra de controles del
+                    #    preview daba falso positivo antes de entrar).
                     if await _is_joined(page):
                         if cam_deadline is None:
                             cam_deadline = loop.time() + 12
@@ -260,6 +282,7 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
                             break
                         await asyncio.sleep(1)
                         continue
+                    # 2) ¿Prompt de permisos de medios? Resuélvelo.
                     try:
                         await page.get_by_role("button", name="Allow microphone and camera").click(timeout=1500)
                     except Exception:

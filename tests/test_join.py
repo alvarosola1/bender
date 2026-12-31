@@ -229,6 +229,28 @@ def test_solo_leave_sale_cuando_esta_solo():
         w._SOLO_CHECK_SECONDS = orig
 
 
+# --- _is_joined: falsos positivos del preview/prompt de Meet (reunión 18) --
+from app.worker import _is_joined
+
+
+class _PromptPage:
+    """Preview de Meet: barra de controles + prompt de medios, SIN haber entrado."""
+    async def content(self):
+        return ("<html>Turn off microphone (ctrl + d) | Turn off camera (ctrl + e) | "
+                "Permission needed | Do you want people to see and hear you in the meeting? | "
+                "Allow microphone and camera</html>")
+
+
+class _RealJoinedPage:
+    async def content(self):
+        return "<html>in call | Leave call | Participantes 2</html>"
+
+
+def test_is_joined_no_confunde_prompt_con_entrada():
+    assert asyncio.run(_is_joined(_PromptPage())) is False
+    assert asyncio.run(_is_joined(_RealJoinedPage())) is True
+
+
 def test_join_reknockea_en_dead_end():
     """Dead-end persistente: 3 knocks con wipe de identidad entre cada uno."""
     page = _DeadEndPage()
