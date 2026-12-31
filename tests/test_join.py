@@ -179,7 +179,10 @@ def test_join_espera_activa_al_lobby():
         finally:
             _join.__globals__["_is_joined"] = orig_is_joined
     asyncio.run(run())
-    assert page.clicked[0] == "Ask to join"  # seguido del click de cámara-off
+    # El bucle de join ahora despeja primero el dialog de permisos
+    # ("Permitir micrófono y cámara") → lo primero en clicked es ese; el
+    # CTA viene después.
+    assert "Ask to join" in page.clicked  # seguido del click de cámara-off
 
 
 # --- _participant_count + salida automática cuando el bot se queda solo ---
