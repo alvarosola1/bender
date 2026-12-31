@@ -484,7 +484,12 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
         # Álvaro hecho con scripts/bender-google-login.sh), el bot entra como
         # participante firmado — Meet deja de servir el dead-end al invitado
         # anónimo (bot-check) y Teams no lo trata como guest.
-        args = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled",
+        args = ["--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled",
+                # OJO: sin --use-fake-device-for-media-stream. El fake device
+                # ("Fake Default Audio Input" + video radar) es la firma de
+                # bot que ve el bot-check de Meet (CDP reunión 33: green room
+                # → "En preparación…" → "No puedes unirte"). El bot solo
+                # ESCUCHA (graba el audio del sistema), no emite nada.
                 # CDP en puerto fijo por reunión (9300+id): inspección en vivo
                 # del navegador del bot durante el join (chrome://inspect o
                 # playwright connect_over_cdp).
@@ -493,6 +498,10 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
                 # usuario real de Álvaro (menos huella de "gringo headless").
                 "--lang=es-ES,es"]
         ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        # Chrome estable si existe (fingerprint real, no Chromium de Playwright)
+        # — el bot-check de Meet es más laxo con Chrome. Fallback: chromium.
+        import os.path as _p
+        _channel = "chrome" if (_p.exists("/usr/bin/google-chrome") or _p.exists("/opt/google/chrome/chrome")) else "chromium"
         # Xvfb (DISPLAY presente) → browser HEADED en display virtual: el
         # bot-check de Meet rechazaba al invitado anónimo headless
         # ("En preparación…" → "No puedes unirte a esta videollamada", CDP en
@@ -502,10 +511,10 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
         profile_dir = settings.data_dir / "browser-profile"
         browser = None
         if profile_dir.is_dir() and any(profile_dir.iterdir()):
-            context = await p.chromium.launch_persistent_context(str(profile_dir), channel="chromium", headless=not _headed, args=args, user_agent=ua, locale="es-ES")
-            _log("browser_profile", meeting_id=meeting_id, path=str(profile_dir), headed=_headed)
+            context = await p.chromium.launch_persistent_context(str(profile_dir), channel=_channel, headless=not _headed, args=args, user_agent=ua, locale="es-ES")
+            _log("browser_profile", meeting_id=meeting_id, path=str(profile_dir), headed=_headed, channel=_channel)
         else:
-            browser = await p.chromium.launch(channel="chromium", headless=not _headed, args=args)
+            browser = await p.chromium.launch(channel=_channel, headless=not _headed, args=args)
             context = await browser.new_context(permissions=[], user_agent=ua, locale="es-ES")
         # Stealth adicional: webdriver undefined + window.chrome presente.
         await context.add_init_script("""
