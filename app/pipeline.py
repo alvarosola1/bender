@@ -105,6 +105,55 @@ def transcribe_file(path: Path, settings: Settings, *, chunk_seconds: int | None
             except Exception: pass
 
 
+def _repair_json(text: str) -> str:
+    """Repara un JSON truncado por max_tokens: cierra la cadena/parentesis
+    abiertos y descarta el último elemento incompleto (reunión 35: el acta
+    de 30 min superaba llm_max_tokens → 'Unterminated string' → error)."""
+    s = text.rstrip()
+    if s.endswith("}"):
+        return s
+    # ¿Dentro de una cadena? (comillas impares fuera de escape)
+    in_str = False
+    esc = False
+    for ch in s:
+        if esc:
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == '"':
+            in_str = not in_str
+    if in_str:
+        s += '"'
+    # Cierra corchetes/llaves abiertos (orden simple: cuenta)
+    opens = []
+    in_str = False
+    esc = False
+    for ch in s:
+        if esc:
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == '"':
+            in_str = not in_str
+        elif not in_str:
+            if ch in "{[":
+                opens.append(ch)
+            elif ch in "}]":
+                if opens:
+                    opens.pop()
+    for ch in reversed(opens):
+        s += "}" if ch == "{" else "]"
+    return s
+
+
+def _loads_summary(content: str) -> dict:
+    """json.loads con reparación de truncado por max_tokens."""
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        return json.loads(_repair_json(content))
+
+
 def _validate_summary(obj) -> dict:
     if not isinstance(obj, dict):
         raise ValueError("resumen no es un objeto JSON")
@@ -155,7 +204,7 @@ def summarize(transcript: str, settings: Settings, participants: list[str] | Non
         # Tolerancia a fences ```json ... ```
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*", "", content).rstrip("`").strip()
-        return _validate_summary(json.loads(content))
+        return _validate_summary(_loads_summary(content))
     return _retry(_do, label="llm")
 
 
