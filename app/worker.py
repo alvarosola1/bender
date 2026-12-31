@@ -427,13 +427,27 @@ async def _capture_participants(page) -> list[str]:
     names: list[str] = []
     try:
         names = await page.evaluate("""() => {
-            const sel = '[role="dialog"] li, [role="dialog"] [role="listitem"], [data-tid*="participant-item"], [data-tid*="participantname"]';
             const out = [];
+            // 1) Selectores específicos de nombre (Teams/Meet)
+            const sel = '[data-tid*="participant-name" i], [data-tid*="participantname" i], '
+                + '[data-tid*="display-name" i], [data-tid*="persona-name" i], '
+                + '[role="dialog"] li, [role="listitem"]';
             for (const el of document.querySelectorAll(sel)) {
                 const t = (el.innerText || '').trim().split('\\n')[0].slice(0, 60);
                 if (t && t.length > 1) out.push(t);
             }
-            return [...new Set(out)].slice(0, 50);
+            if (out.length) return [...new Set(out)].slice(0, 50);
+            // 2) Fallback: texto del roster de Teams (calling-roster-attendees)
+            //    quitando ruido (labels de UI, contadores, estados).
+            const ros = document.querySelector('[data-tid="calling-roster-attendees"]')
+                || document.querySelector('[data-tid*="roster" i]');
+            if (ros) {
+                const noise = /^(participantes|participants|compartir invitación|share invitation|en esta reunión.*|in this meeting.*|buscar.*|search.*|filtros.*|filters.*|ordenar.*|sort.*|más opciones.*|more options.*|silenciado.*|muted.*|presentando.*|presenting.*|compartiendo.*|sharing.*|\\d+.*)$/i;
+                const lines = (ros.innerText || '').split('\\n').map(l => l.trim())
+                    .filter(l => l.length > 1 && l.length < 50 && !noise.test(l));
+                return [...new Set(lines)].slice(0, 50);
+            }
+            return [];
         }""")
     except Exception:
         pass
@@ -460,14 +474,20 @@ async def _participant_count(page) -> int | None:
     """Contador de participantes de la página (None si no se encuentra)."""
     import re
     try:
-        text = (await page.content()).lower()
+        # innerText (texto visible) en vez de page.content() (HTML): el HTML
+        # mete artefactos — 'Participantes</h3>...<span>3' casaba el regex
+        # genérico y devolvía 3 (un dígito del markup) en vez de 'En esta
+        # reunión (1)' → count=3 > 1 → el bot nunca se veía solo → no salía
+        # (reunión 53, solo en la llamada con 1 participante).
+        text = (await page.evaluate("document.body.innerText")).lower()
     except Exception:
         return None
+    # Patrones ESPECÍFICOS primero (contador explícito de la reunión de Teams).
     for pattern in (
-        r"(?:participantes|participants|personas|people|gente)\D{0,12}?(\d{1,3})",
-        r"(\d{1,3})\s*(?:participantes|participants|personas|people|gente)",
         r"en esta reunión\s*\(?\s*(\d{1,3})",
         r"in this meeting\s*\(?\s*(\d{1,3})",
+        r"(\d{1,3})\s*(?:participantes|participants|personas|people|gente)",
+        r"(?:participantes|participants|personas|people|gente)\D{0,6}?(\d{1,3})",
     ):
         m = re.search(pattern, text)
         if m:
