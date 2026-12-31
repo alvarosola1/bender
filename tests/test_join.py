@@ -100,3 +100,79 @@ def test_wait_for_end_grace_agotada_da_por_terminada():
 
 def test_wait_for_end_timeout_sin_marcar():
     assert asyncio.run(_wait_for_end(_AlivePage(), timeout_seconds=0.05, poll_seconds=0.01, grace_seconds=0)) is False
+
+
+# --- _join: detección de callejón sin salida y espera activa del lobby ---
+from app.worker import _dead_end_reason, _join
+
+
+class _LobbyPage:
+    """Página que muestra el lobby 'Ask to join' a los N primeros polls."""
+
+    def __init__(self, ready_after: int = 2): self.polls = 0; self.ready_after = ready_after; self.clicked = []
+    async def goto(self, url, **kw): pass
+    async def content(self):
+        self.polls += 1
+        if self.polls >= self.ready_after:
+            return "<html>Getting ready... <button>Ask to join</button></html>"
+        return "<html>Loading…</html>"
+    class _Locator:
+        def __init__(self, page): self.page = page
+        async def click(self, timeout=None):
+            if self.page.polls >= self.page.ready_after:
+                self.page.clicked.append("Ask to join"); return
+            raise TimeoutError("no button yet")
+    def get_by_role(self, role, name=None):
+        outer = self
+        class L:
+            async def click(self, timeout=None):
+                if outer.polls >= outer.ready_after:
+                    outer.clicked.append(name); return
+                raise TimeoutError("no button yet")
+        return L()
+
+
+class _DeadEndPage:
+    """Sala sin anfitrión: Meet muestra 'You can't join this video call'."""
+
+    async def goto(self, url, **kw): pass
+    async def content(self):
+        return "<html><h1>You can't join this video call</h1><div>Returning to home screen</div></html>"
+    def get_by_role(self, role, name=None):
+        class L:
+            async def click(self, timeout=None): raise TimeoutError("no button")
+        return L()
+
+
+def test_dead_end_reason_detecta_sala_sin_anfitron():
+    assert asyncio.run(_dead_end_reason(_DeadEndPage())) == "you can't join this video call"
+
+
+def test_dead_end_reason_none_en_lobby():
+    page = _LobbyPage(ready_after=99)
+    assert asyncio.run(_dead_end_reason(page)) is None
+
+
+def test_join_espera_activa_al_lobby():
+    """El lobby tarda 2 polls en aparecer: el bucle activo lo caza sin sleep fijo."""
+    page = _LobbyPage(ready_after=2)
+    # _is_joined devuelve True tras el click (marcadores de llamada activa)
+    async def run():
+        joined_calls = {"n": 0}
+        orig_is_joined = _join.__globals__["_is_joined"]
+        async def fake_is_joined(p):
+            joined_calls["n"] += 1
+            return p.clicked != []
+        _join.__globals__["_is_joined"] = fake_is_joined
+        try:
+            await _join(page, "https://meet.google.com/abc-defg-hij", "Bender", ("Ask to join", "Join now"))
+        finally:
+            _join.__globals__["_is_joined"] = orig_is_joined
+    asyncio.run(run())
+    assert page.clicked == ["Ask to join"]
+
+
+def test_join_falla_con_motivo_en_dead_end():
+    page = _DeadEndPage()
+    with pytest.raises(RuntimeError, match="anfitrión activo"):
+        asyncio.run(_join(page, "https://meet.google.com/abc-defg-hij", "Bender", ("Ask to join",)))

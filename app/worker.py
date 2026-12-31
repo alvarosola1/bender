@@ -68,6 +68,27 @@ async def _click_join(page, labels) -> bool:
     return False
 
 
+# Pantallas de Meet que NO son el lobby ni la llamada: si aparecen, no hay
+# botón que pulsar y reintentar no sirve (el worker debe fallar con motivo).
+_DEAD_END_MARKERS = (
+    "you can't join this video call",   # sala sin anfitrión / código inválido
+    "doesn't work on your browser",     # UA bloqueada (página de descarga)
+    "returning to home screen",         # countdown de vuelta al home
+)
+
+
+async def _dead_end_reason(page) -> str | None:
+    """Devuelve el motivo si la página es un callejón sin salida (no lobby)."""
+    try:
+        text = (await page.content()).lower()
+    except Exception:
+        return None
+    for marker in _DEAD_END_MARKERS:
+        if marker in text:
+            return marker
+    return None
+
+
 async def _fill_name(page, name: str) -> None:
     try:
         field = page.locator('input[aria-label*="name" i], input[placeholder*="name" i]').first
@@ -79,14 +100,27 @@ async def _fill_name(page, name: str) -> None:
 
 async def _join(page, url: str, name: str, labels) -> None:
     await page.goto(url, wait_until="domcontentloaded", timeout=15000)
-    await asyncio.sleep(1)
-    await _fill_name(page, name)
-    for attempt in range(2):
+    if name:
+        await _fill_name(page, name)
+    # Meet renderiza el lobby ("Ask to join") ~2 s después del DOM; esperar
+    # activamente al botón en vez de fiarse de un sleep fijo.
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + 12
+    attempt = 0
+    while loop.time() < deadline:
+        attempt += 1
         _log("join_attempt", attempt=attempt)
         if await _click_join(page, labels):
             await asyncio.sleep(1)
             if await _is_joined(page):
                 return
+        reason = await _dead_end_reason(page)
+        if reason:
+            raise RuntimeError(
+                "No se encontró el botón de entrada a la reunión "
+                f"(Meet muestra «{reason}»: la sala no tiene anfitrión activo, "
+                "el código es inválido o el navegador fue rechazado)"
+            )
         await asyncio.sleep(1)
     raise RuntimeError("No se encontró el botón de entrada a la reunión")
 
@@ -109,7 +143,7 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage"])
-        context = await browser.new_context(permissions=[], user_agent="Mozilla/5.0 (X11; Linux x86_64) BenderBot")
+        context = await browser.new_context(permissions=[], user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         page = await context.new_page()
         try:
             _log("permissions", meeting_id=meeting_id, granted=[])
