@@ -422,6 +422,23 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
                             break
                         await asyncio.sleep(1)
                         continue
+                    # 1b) Dialog de nombre de Meet ("Escribe tu nombre para
+                    #     unirte", 0/60 — CDP reunión 34): el CTA abre un
+                    #     dialog propio que el worker no rellenaba → el knock
+                    #     moría sin nombre. Rellenarlo en cada iteración.
+                    try:
+                        _t = (await page.content()).lower()
+                    except Exception:
+                        _t = ""
+                    if "escribe tu nombre" in _t or "caracteres introducidos" in _t:
+                        try:
+                            _inp = page.locator('input[type="text"]:visible, input:not([type]):visible').first
+                            if await _inp.count() > 0:
+                                await _inp.fill(name, timeout=2000)
+                                _log("name_dialog_filled", meeting_id=meeting_id)
+                        except Exception:
+                            pass
+                        await asyncio.sleep(1)
                     # 2) ¿Prompt de permisos de medios? Resuélvelo (EN y ES:
                     #    "Allow microphone and camera" / "Permitir micrófono y cámara").
                     for allow_label in ("Allow microphone and camera", "Permitir micrófono y cámara"):
