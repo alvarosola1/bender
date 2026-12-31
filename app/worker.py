@@ -220,7 +220,9 @@ async def _fill_name(page, name: str) -> None:
 # plataformas ponen en primer plano. El worker entra con cámara ON (fake) y
 # la apaga en cuanto detecta la llamada; con la cámara apagada Meet/Teams
 # muestran el avatar por defecto del participante.
-_CAMERA_OFF_LABELS = ("Turn off camera", "Turn off video", "Stop video", "Stop camera", "Desactivar cámara", "Apagar cámara")
+_CAMERA_OFF_LABELS = ("Turn off camera", "Turn off video", "Stop video", "Stop camera", "Desactivar cámara", "Apagar cámara",
+                      # Teams ES in-call (CDP crudo reunión 35): aria-label real
+                      "Apagar la cámara")
 
 
 async def _turn_off_camera(page) -> bool:
@@ -240,8 +242,17 @@ async def _turn_off_camera(page) -> bool:
 # polish se ejecuta DENTRO de _wait_for_end (los primeros 120 s, cada 5 s)
 # y se da por hecho cuando la página muestra el estado opuesto
 # ("Turn on …" / "Activar …") = ya apagados.
-_MIC_OFF_LABELS = ("Turn off microphone", "Desactivar micrófono", "Apagar micrófono", "Silenciar micrófono", "Mute")
-_TURNED_ON_MARKERS = ("turn on camera", "activar cámara", "turn on video", "activar video", "turn on microphone", "activar micrófono", "dessilenciar", "unmute", "start video", "iniciar video")
+_MIC_OFF_LABELS = ("Turn off microphone", "Desactivar micrófono", "Apagar micrófono", "Silenciar micrófono", "Mute",
+                   # Teams ES in-call (CDP crudo reunión 35): aria-labels reales
+                   "Desactivar audio del micrófono")
+# "Activar cámara" es substring de "DESACTIVAR cámara" (y lo mismo con
+# micrófono): el check naive daba polish_done=true con la cámara ENCENDIDA
+# (Álvaro: "se sigue viendo un video") → lookbehind para excluir
+# desactivar/reactivar. EN: "Turn off camera" no contiene "turn on camera"
+# (ok), pero por simetría todo va por regex.
+_TURNED_ON_RE = __import__("re").compile(
+    r"(?<!des)(?<!re)activar (cámara|camara|micrófono|microfono|video)|encender la (cámara|videocámara|video)|reactivar audio del micrófono", __import__("re").I)
+_TURNED_ON_MARKERS = ("turn on camera", "turn on video", "turn on microphone", "start video", "unmute", "dessilenciar", "iniciar video")
 
 
 async def _media_polish_done(page) -> bool:
@@ -249,7 +260,7 @@ async def _media_polish_done(page) -> bool:
         text = (await page.content()).lower()
     except Exception:
         return False
-    return any(m in text for m in _TURNED_ON_MARKERS)
+    return bool(_TURNED_ON_RE.search(text)) or any(m in text for m in _TURNED_ON_MARKERS)
 
 
 async def _polish_media_once(page) -> None:
@@ -527,12 +538,26 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
         _headed = bool(_os.environ.get("DISPLAY"))
         profile_dir = settings.data_dir / "browser-profile"
         browser = None
-        if profile_dir.is_dir() and any(profile_dir.iterdir()):
-            context = await p.chromium.launch_persistent_context(str(profile_dir), channel=_channel, headless=not _headed, args=args, user_agent=ua, locale="es-ES")
-            _log("browser_profile", meeting_id=meeting_id, path=str(profile_dir), headed=_headed, channel=_channel)
-        else:
-            browser = await p.chromium.launch(channel=_channel, headless=not _headed, args=args)
-            context = await browser.new_context(permissions=[], user_agent=ua, locale="es-ES")
+
+        async def _do_launch(ch: str):
+            if profile_dir.is_dir() and any(profile_dir.iterdir()):
+                ctx = await p.chromium.launch_persistent_context(str(profile_dir), channel=ch, headless=not _headed, args=args, user_agent=ua, locale="es-ES", timeout=45000)
+                return None, ctx
+            b = await p.chromium.launch(channel=ch, headless=not _headed, args=args, timeout=45000)
+            return b, await b.new_context(permissions=[], user_agent=ua, locale="es-ES")
+
+        try:
+            browser, context = await _do_launch(_channel)
+            _log("browser_launched", meeting_id=meeting_id, channel=_channel, headed=_headed)
+        except Exception as e:
+            # Chrome headed colgado en LXC (Meet 36: launch timeout 180 s sin
+            # levantar el CDP ni con --disable-gpu; el chromium headed SÍ
+            # levanta — reunión 35 dentro de la llamada) → fallback rápido.
+            if _channel != "chromium":
+                _log("channel_fallback", meeting_id=meeting_id, channel="chromium", err=str(e)[:150])
+                browser, context = await _do_launch("chromium")
+            else:
+                raise
         # Stealth adicional: webdriver undefined + window.chrome presente.
         await context.add_init_script("""
             Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
