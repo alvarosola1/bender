@@ -444,7 +444,14 @@ async def _teams_atomic_join(page, name: str) -> bool:
     evalúa disabled en el mismo tick que el fill, sale True y el click se
     saltaba → 'no appeared'. Se hace click incondicional (el DOM descarta
     los clicks de botones disabled) y el éxito se confirma por cambio de
-    página (sala de espera / in-call), no por el return del JS."""
+    página (sala de espera / in-call), no por el return del JS.
+
+    OJO AL CLICK (reunión 44): el listener de 'Unirse ahora' de Teams solo
+    responde a CLICKS SINTÉTICOS (.click() del DOM). Los eventos de ratón
+    de CDP (Input.dispatchMouseEvent, los que emite locator.click() de
+    Playwright) los descarta → el botón no hace nada. Por eso el click va
+    DENTRO del propio evaluate (btn.click()), verificado por CDP: js-click
+    → 'Hola, Bender. Alguien le permitirá entrar en breve.' al instante."""
     try:
         await page.evaluate(
             """(name) => {
