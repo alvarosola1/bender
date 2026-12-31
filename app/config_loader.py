@@ -146,6 +146,14 @@ class Settings:
     whisper_api_key: str = ""
     whisper_language: str = "auto"
     whisper_chunk_seconds: int = 1500
+    stt_backend: str = "whisper"
+    tinyasr_cli: str = "/opt/bender/bin/tinyasr_cli"
+    tinyasr_models_dir: str = "/opt/bender/models"
+    tinyasr_language: str = "es"
+    tinyasr_beam: int = 4
+    tinyasr_threads: int = 0
+    tinyasr_para: bool = True
+    tinyasr_timeout_seconds: int = 1800
     llm_base_url: str = ""
     llm_model: str = ""
     llm_api_key: str = ""
