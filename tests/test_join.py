@@ -126,11 +126,16 @@ class _LobbyPage:
     def get_by_role(self, role, name=None):
         outer = self
         class L:
+            @property
+            def first(self): return self
             async def click(self, timeout=None):
                 if outer.polls >= outer.ready_after:
                     outer.clicked.append(name); return
                 raise TimeoutError("no button yet")
         return L()
+
+    def locator(self, sel):
+        return self.get_by_role("button", name="x")
 
 
 class _DeadEndPage:
@@ -142,8 +147,13 @@ class _DeadEndPage:
         return "<html><h1>You can't join this video call</h1><div>Returning to home screen</div></html>"
     def get_by_role(self, role, name=None):
         class L:
+            @property
+            def first(self): return self
             async def click(self, timeout=None): raise TimeoutError("no button")
         return L()
+
+    def locator(self, sel):
+        return self.get_by_role("button", name="x")
 
 
 def test_dead_end_reason_detecta_sala_sin_anfitron():

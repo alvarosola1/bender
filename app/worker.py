@@ -60,11 +60,22 @@ async def _is_joined(page) -> bool:
 
 async def _click_join(page, labels) -> bool:
     for label in labels:
-        try:
-            await page.get_by_role("button", name=label).click(timeout=3000)
-            return True
-        except Exception:
-            continue
+        # .first:Meet/Teams pueden renderar varios nodos con el mismo nombre
+        # (diálogos ocultos) y el strict mode de Playwright rompería el click.
+        # Fallback por texto: el botón de Teams a veces no expone role=button.
+        for build in (
+            lambda: page.get_by_role("button", name=label),
+            lambda: page.locator(f'button:has-text("{label}"), [role="button"]:has-text("{label}")'),
+        ):
+            try:
+                locator = build()
+            except Exception:
+                continue
+            try:
+                await locator.first.click(timeout=2000)
+                return True
+            except Exception:
+                continue
     return False
 
 
@@ -132,8 +143,9 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
         await page.goto(url, wait_until="domcontentloaded", timeout=15000)
         if name:
             await _fill_name(page, name)
-        # Meet renderiza el lobby ("Ask to join") ~2 s después del DOM.
-        deadline = loop.time() + 12
+        # Meet renderiza el lobby ("Ask to join") ~2 s después del DOM; Teams
+        # redirige (/meet → v2 → light-meetings) y pinta el pre-join a los ~9 s.
+        deadline = loop.time() + 20
         joined = False
         while loop.time() < deadline:
             if await _click_join(page, labels):
@@ -186,7 +198,9 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
         # --disable-blink-features=AutomationControlled: sin esto Meet ve
         # navigator.webdriver=true y rechaza el join ANTES del green room
         # ("You can't join this video call", sin botón ni campo de nombre).
-        browser = await p.chromium.launch(headless=True, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"])
+        # channel="chromium": headless nuevo con el Chromium completo (mejor
+        # fingerprint que chrome-headless-shell, el headless viejo de Playwright).
+        browser = await p.chromium.launch(channel="chromium", headless=True, args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"])
         context = await browser.new_context(permissions=[], user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         # Stealth adicional: webdriver undefined + window.chrome presente.
         await context.add_init_script("""
@@ -198,10 +212,23 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
             _log("permissions", meeting_id=meeting_id, granted=[])
             recorder.start()
             db.update_meeting(settings.data_dir, meeting_id, status="processing", started_at=db.now_iso(settings.tz))
-            if provider == "meet":
-                await _join_meet(page, context, url, settings.bot_display_name)
-            else:
-                await _join_teams(page, context, url, settings.bot_display_name)
+            try:
+                if provider == "meet":
+                    await _join_meet(page, context, url, settings.bot_display_name)
+                else:
+                    await _join_teams(page, context, url, settings.bot_display_name)
+            except RuntimeError:
+                # Diagnóstico: captura de la pantalla en la que falló el join
+                # (dead-end de Meet, pre-join de Teams…) en <data>/join-fail/.
+                try:
+                    fail_dir = settings.data_dir / "join-fail"
+                    fail_dir.mkdir(parents=True, exist_ok=True)
+                    shot = fail_dir / f"meeting-{meeting_id}.png"
+                    await page.screenshot(path=str(shot))
+                    _log("join_screenshot", meeting_id=meeting_id, path=str(shot), url=page.url[:200])
+                except Exception:
+                    pass
+                raise
             _log("joined", meeting_id=meeting_id, provider=provider)
             ended = await _wait_for_end(
                 page,
