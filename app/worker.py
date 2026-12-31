@@ -98,50 +98,80 @@ async def _fill_name(page, name: str) -> None:
         pass
 
 
-async def _join(page, url: str, name: str, labels) -> None:
-    await page.goto(url, wait_until="domcontentloaded", timeout=15000)
-    if name:
-        await _fill_name(page, name)
-    # Meet renderiza el lobby ("Ask to join") ~2 s después del DOM; esperar
-    # activamente al botón en vez de fiarse de un sleep fijo.
+async def _wipe_guest_state(context) -> None:
+    """Borra cookies/permisos del invitado anónimo antes de un re-knock.
+
+    Meet ejecuta un bot-check sobre el knock del invitado anónimo y puede
+    rechazarlo ("You can't join this video call" en ~1.5 s). El patrón que
+    usa Vexa en producción: re-knockear con la identidad Google limpia
+    (cookies + storage de meet/accounts/google) y backoff entre intentos.
+    """
+    for meth in ("clear_cookies", "clear_permissions"):
+        try:
+            await getattr(context, meth)()
+        except Exception:
+            pass
+
+
+async def _join(page, context, url: str, name: str, labels, *, max_knocks: int = 5) -> None:
+    """Knock loop: hasta ``max_knocks`` intentos de unirse.
+
+    Cada knock: navigate → espera activa del botón → click → espera de
+    admisión (60 s, descartando el prompt de permisos). Si Meet rechaza el
+    knock (dead-end) o no aparece botón, se limpia la identidad del invitado
+    y se reintenta con backoff (2/4/8/16 s) — el rechazo de Meet sobre el
+    knock anónimo suele ser transitorio (bot-check), no definitivo.
+    """
     loop = asyncio.get_event_loop()
-    deadline = loop.time() + 12
-    attempt = 0
-    while loop.time() < deadline:
-        attempt += 1
-        _log("join_attempt", attempt=attempt)
-        if await _click_join(page, labels):
-            # Tras el click pueden darse dos pantallas intermedias antes de
-            # entrar: el prompt de permisos de medios ("Allow microphone and
-            # camera", headless con fake devices) o el lobby de admission.
-            # Esperar hasta 60 s a que _is_joined confirme la entrada.
-            joined_deadline = loop.time() + 60
-            while loop.time() < joined_deadline:
-                if await _is_joined(page):
-                    return
-                try:
-                    await page.get_by_role("button", name="Allow microphone and camera").click(timeout=1500)
-                except Exception:
-                    pass
-                await asyncio.sleep(1)
-            raise RuntimeError("Bot pulsado pero la reunión no confirmó la entrada (lobby sin admitir o permisos bloqueados)")
-        reason = await _dead_end_reason(page)
-        if reason:
-            raise RuntimeError(
-                "No se encontró el botón de entrada a la reunión "
-                f"(Meet muestra «{reason}»: la sala no tiene anfitrión activo, "
-                "el código es inválido o el navegador fue rechazado)"
-            )
-        await asyncio.sleep(1)
-    raise RuntimeError("No se encontró el botón de entrada a la reunión")
+    last_reason = "no appeared"
+    for knock in range(1, max_knocks + 1):
+        _log("knock", knock=knock, max=max_knocks)
+        if knock > 1:
+            await _wipe_guest_state(context)
+            await asyncio.sleep(min(2 ** (knock - 1), 16))
+        await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+        if name:
+            await _fill_name(page, name)
+        # Meet renderiza el lobby ("Ask to join") ~2 s después del DOM.
+        deadline = loop.time() + 12
+        joined = False
+        while loop.time() < deadline:
+            if await _click_join(page, labels):
+                # Tras el click: prompt de permisos de medios o lobby de
+                # admisión. Esperar hasta 60 s a que _is_joined confirme.
+                joined_deadline = loop.time() + 60
+                while loop.time() < joined_deadline:
+                    if await _is_joined(page):
+                        joined = True
+                        break
+                    try:
+                        await page.get_by_role("button", name="Allow microphone and camera").click(timeout=1500)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1)
+                break
+            reason = await _dead_end_reason(page)
+            if reason:
+                last_reason = reason
+                break
+            await asyncio.sleep(1)
+        if joined:
+            return
+        _log("knock_failed", knock=knock, reason=last_reason)
+    raise RuntimeError(
+        f"No se encontró el botón de entrada a la reunión tras {max_knocks} intentos "
+        f"(último estado de Meet: «{last_reason}»: la sala puede no tener anfitrión "
+        "activo, el código es inválido, o Meet rechazó el knock del invitado anónimo "
+        "en todos los intentos)"
+    )
 
 
-async def _join_meet(page, url: str, name: str) -> None:
-    await _join(page, url, name, ("Ask to join", "Join now"))
+async def _join_meet(page, context, url: str, name: str) -> None:
+    await _join(page, context, url, name, ("Ask to join", "Join now"))
 
 
-async def _join_teams(page, url: str, name: str) -> None:
-    await _join(page, url, name, ("Join now", "Join meeting"))
+async def _join_teams(page, context, url: str, name: str) -> None:
+    await _join(page, context, url, name, ("Join now", "Join meeting"))
 
 
 async def join_and_record(meeting_id: int, url: str) -> Path:
@@ -169,9 +199,9 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
             recorder.start()
             db.update_meeting(settings.data_dir, meeting_id, status="processing", started_at=db.now_iso(settings.tz))
             if provider == "meet":
-                await _join_meet(page, url, settings.bot_display_name)
+                await _join_meet(page, context, url, settings.bot_display_name)
             else:
-                await _join_teams(page, url, settings.bot_display_name)
+                await _join_teams(page, context, url, settings.bot_display_name)
             _log("joined", meeting_id=meeting_id, provider=provider)
             ended = await _wait_for_end(
                 page,

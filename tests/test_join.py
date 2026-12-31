@@ -102,8 +102,15 @@ def test_wait_for_end_timeout_sin_marcar():
     assert asyncio.run(_wait_for_end(_AlivePage(), timeout_seconds=0.05, poll_seconds=0.01, grace_seconds=0)) is False
 
 
-# --- _join: detección de callejón sin salida y espera activa del lobby ---
+# --- _join: knock loop con reintentos y callejón sin salida ---
 from app.worker import _dead_end_reason, _join
+
+
+class _Ctx:
+    """Contexto mínimo para _wipe_guest_state."""
+    def __init__(self): self.cleared = 0
+    async def clear_cookies(self): self.cleared += 1
+    async def clear_permissions(self): pass
 
 
 class _LobbyPage:
@@ -116,12 +123,6 @@ class _LobbyPage:
         if self.polls >= self.ready_after:
             return "<html>Getting ready... <button>Ask to join</button></html>"
         return "<html>Loading…</html>"
-    class _Locator:
-        def __init__(self, page): self.page = page
-        async def click(self, timeout=None):
-            if self.page.polls >= self.page.ready_after:
-                self.page.clicked.append("Ask to join"); return
-            raise TimeoutError("no button yet")
     def get_by_role(self, role, name=None):
         outer = self
         class L:
@@ -135,7 +136,8 @@ class _LobbyPage:
 class _DeadEndPage:
     """Sala sin anfitrión: Meet muestra 'You can't join this video call'."""
 
-    async def goto(self, url, **kw): pass
+    def __init__(self): self.gotos = 0
+    async def goto(self, url, **kw): self.gotos += 1
     async def content(self):
         return "<html><h1>You can't join this video call</h1><div>Returning to home screen</div></html>"
     def get_by_role(self, role, name=None):
@@ -156,23 +158,25 @@ def test_dead_end_reason_none_en_lobby():
 def test_join_espera_activa_al_lobby():
     """El lobby tarda 2 polls en aparecer: el bucle activo lo caza sin sleep fijo."""
     page = _LobbyPage(ready_after=2)
-    # _is_joined devuelve True tras el click (marcadores de llamada activa)
+    ctx = _Ctx()
     async def run():
-        joined_calls = {"n": 0}
         orig_is_joined = _join.__globals__["_is_joined"]
         async def fake_is_joined(p):
-            joined_calls["n"] += 1
             return p.clicked != []
         _join.__globals__["_is_joined"] = fake_is_joined
         try:
-            await _join(page, "https://meet.google.com/abc-defg-hij", "Bender", ("Ask to join", "Join now"))
+            await _join(page, ctx, "https://meet.google.com/abc-defg-hij", "Bender", ("Ask to join", "Join now"))
         finally:
             _join.__globals__["_is_joined"] = orig_is_joined
     asyncio.run(run())
     assert page.clicked == ["Ask to join"]
 
 
-def test_join_falla_con_motivo_en_dead_end():
+def test_join_reknockea_en_dead_end():
+    """Dead-end persistente: 3 knocks con wipe de identidad entre cada uno."""
     page = _DeadEndPage()
-    with pytest.raises(RuntimeError, match="anfitrión activo"):
-        asyncio.run(_join(page, "https://meet.google.com/abc-defg-hij", "Bender", ("Ask to join",)))
+    ctx = _Ctx()
+    with pytest.raises(RuntimeError, match="3 intentos"):
+        asyncio.run(_join(page, ctx, "https://meet.google.com/abc-defg-hij", "Bender", ("Ask to join",), max_knocks=3))
+    assert page.gotos == 3
+    assert ctx.cleared == 2  # wipe antes del knock 2 y del 3
