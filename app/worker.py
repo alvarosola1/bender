@@ -430,6 +430,42 @@ async def _wipe_guest_state(context) -> None:
             pass
 
 
+async def _teams_atomic_join(page, name: str) -> bool:
+    """Teams: rellenar nombre + click en UNA sola llamada JS atómica.
+
+    El pre-join de Teams light-meetings es React controlado y limpia el
+    input en re-renders; el .fill() de Playwright no cuajaba (reuniones
+    39/40/42: 'Unirse ahora' disabled con valor vacío pese al fill → 5
+    knocks 'no appeared'). Fill + verify + click sin hueco entre medias
+    (verificado por CDP: el botón se habilita al instante). Cubre también
+    'Continuar sin audio ni vídeo' como último recurso."""
+    try:
+        return bool(await page.evaluate(
+            """(name) => {
+                const inp = [...document.querySelectorAll('input')].find(
+                    x => x.offsetParent !== null && x.type === 'text');
+                if (inp) {
+                    const setter = Object.getOwnPropertyDescriptor(
+                        window.HTMLInputElement.prototype, 'value').set;
+                    setter.call(inp, name);
+                    inp.dispatchEvent(new Event('input', {bubbles: true}));
+                    inp.dispatchEvent(new Event('change', {bubbles: true}));
+                    inp.dispatchEvent(new KeyboardEvent('keyup', {bubbles: true}));
+                }
+                const btn = [...document.querySelectorAll('button')].find(
+                    b => (b.innerText || '').trim() === 'Unirse ahora');
+                if (btn && !btn.disabled) { btn.click(); return true; }
+                const alt = [...document.querySelectorAll('button')].find(
+                    b => /Continuar sin audio|Continue without/i.test(b.innerText || ''));
+                if (alt) { alt.click(); return true; }
+                return false;
+            }""",
+            name,
+        ))
+    except Exception:
+        return False
+
+
 async def _join(page, context, url: str, name: str, labels, *, max_knocks: int = 5) -> None:
     """Knock loop: hasta ``max_knocks`` intentos de unirse.
 
@@ -455,6 +491,26 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
         deadline = loop.time() + 60
         joined = False
         while loop.time() < deadline:
+            # Fast path Teams (reuniones 39/40/42): fill + click atómico en
+            # una llamada JS — el pre-join React limpia el input entre el
+            # fill de Playwright y el click → 'Unirse ahora' disabled →
+            # 'no appeared' ×5. Si la página aún no tiene el botón, cae al
+            # flujo clásico (fill + dismiss + _click_join).
+            if name and "teams" in url and await _teams_atomic_join(page, name):
+                _log("atomic_join_clicked", meeting_hint=name)
+                joined_deadline = loop.time() + 60
+                cam_deadline = None
+                while loop.time() < joined_deadline:
+                    if await _is_joined(page):
+                        if cam_deadline is None:
+                            cam_deadline = loop.time() + 12
+                        if await _turn_off_camera(page) or loop.time() >= cam_deadline:
+                            joined = True
+                            break
+                        await asyncio.sleep(1)
+                        continue
+                    await asyncio.sleep(1)
+                break
             # El campo de nombre de Teams hidrata tarde (no existe en el DOM
             # inicial): rellenarlo en cada iteración (idempotente: count() primero).
             if name:
@@ -659,7 +715,7 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
                 timeout_seconds=settings.max_meeting_minutes * 60,
                 poll_seconds=float(settings.end_poll_seconds),
                 grace_seconds=settings.end_check_timeout_seconds,
-                name=name,
+                name=settings.bot_display_name,
             )
             _log("meeting_end_wait", meeting_id=meeting_id, ended=ended)
         finally:
