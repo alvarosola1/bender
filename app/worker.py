@@ -62,20 +62,22 @@ async def _click_join(page, labels) -> bool:
     for label in labels:
         # .first:Meet/Teams pueden renderar varios nodos con el mismo nombre
         # (diálogos ocultos) y el strict mode de Playwright rompería el click.
-        # Fallback por texto: el botón de Teams a veces no expone role=button.
+        # Fallback por texto: el botón de Teams a veces no expone role=button
+        # (y algún CTA puede ser un <a>). force=True salta overlays/animaciones.
         for build in (
             lambda: page.get_by_role("button", name=label),
-            lambda: page.locator(f'button:has-text("{label}"), [role="button"]:has-text("{label}")'),
+            lambda: page.locator(f'button:has-text("{label}"), [role="button"]:has-text("{label}"), a:has-text("{label}")'),
         ):
             try:
                 locator = build()
             except Exception:
                 continue
-            try:
-                await locator.first.click(timeout=2000)
-                return True
-            except Exception:
-                continue
+            for click_kw in ({"timeout": 2000}, {"timeout": 2000, "force": True}):
+                try:
+                    await locator.first.click(**click_kw)
+                    return True
+                except Exception:
+                    continue
     return False
 
 
@@ -141,13 +143,15 @@ async def _join(page, context, url: str, name: str, labels, *, max_knocks: int =
             await _wipe_guest_state(context)
             await asyncio.sleep(min(2 ** (knock - 1), 16))
         await page.goto(url, wait_until="domcontentloaded", timeout=15000)
-        if name:
-            await _fill_name(page, name)
         # Meet renderiza el lobby ("Ask to join") ~2 s después del DOM; Teams
-        # redirige (/meet → v2 → light-meetings) y pinta el pre-join a los ~9 s.
-        deadline = loop.time() + 20
+        # redirige (/meet → v2 → light-meetings) y pinta el pre-join a los ~9-16 s.
+        deadline = loop.time() + 30
         joined = False
         while loop.time() < deadline:
+            # El campo de nombre de Teams hidrata tarde (no existe en el DOM
+            # inicial): rellenarlo en cada iteración (idempotente: count() primero).
+            if name:
+                await _fill_name(page, name)
             if await _click_join(page, labels):
                 # Tras el click: prompt de permisos de medios o lobby de
                 # admisión. Esperar hasta 60 s a que _is_joined confirme.
