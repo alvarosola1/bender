@@ -82,7 +82,7 @@ _SOLO_BLOCKING_MARKERS = (
 )
 
 
-async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, grace_seconds: int = 0, polish_seconds: int = 120, name: str = "") -> bool:
+async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, grace_seconds: int = 0, polish_seconds: int = 120, name: str = "", meeting_id: int | None = None) -> bool:
     """Espera el fin de la llamada.
 
     ``timeout_seconds`` es la espera máxima total (la limita el tope de
@@ -106,6 +106,8 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
     last_solo_check = 0.0
     last_polish = 0.0
     last_name_fill = 0.0
+    participants_captured = False
+    last_participant_try = 0.0
     loop = asyncio.get_event_loop()
     while elapsed < timeout_seconds:
         if page.is_closed():
@@ -144,6 +146,24 @@ async def _wait_for_end(page, timeout_seconds: int, poll_seconds: float = 5.0, g
                         break
                     except Exception:
                         continue
+        # Captura de participantes periódica (reunión 49): el capture inicial
+        # corre en el "joined" (sala de espera, sin panel "Gente") → []. Se
+        # reintenta cada 20 s hasta estar in-call (fuera de sala de espera) y
+        # obtener nombres reales → alimenta el prompt del LLM ("quién estaba").
+        if meeting_id is not None and not participants_captured and now - last_participant_try >= 20:
+            last_participant_try = now
+            if not any(m in text for m in _SOLO_BLOCKING_MARKERS):
+                try:
+                    _parts = await _capture_participants(page)
+                    if _parts:
+                        _settings = get_settings()
+                        db.update_meeting(_settings.data_dir, meeting_id,
+                                          participants=json.dumps(_parts, ensure_ascii=False))
+                        _log("participants_captured", meeting_id=meeting_id,
+                             n=len(_parts), names=_parts[:10])
+                        participants_captured = True
+                except Exception:
+                    pass
         # Polish mic/cámara (cada 5 s durante los primeros polish_seconds).
         if polish_seconds > 0 and elapsed < polish_seconds and now - last_polish >= 5:
             last_polish = now
@@ -793,6 +813,7 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
                 poll_seconds=float(settings.end_poll_seconds),
                 grace_seconds=settings.end_check_timeout_seconds,
                 name=settings.bot_display_name,
+                meeting_id=meeting_id,
             )
             _log("meeting_end_wait", meeting_id=meeting_id, ended=ended)
         finally:
