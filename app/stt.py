@@ -60,6 +60,43 @@ def _transcribe_whisper(path: Path, settings: Settings) -> str:
     return r.text.strip()
 
 
+def transcribe_segments(path: Path, settings: Settings) -> list[dict]:
+    """Whisper remoto CON timestamps por segmento (response_format=verbose_json).
+
+    Path del atribución de hablantes: la línea de tiempo del DOM dice QUIÉN
+    habla y este path da el TEXTO con start/end para alinear. Devuelve
+    ``[{start, end, text}]`` en segundos relativos al audio. El backend por
+    defecto (STT_BACKEND) no se toca: tinyasr sigue siendo el path normal.
+    Verificado en vivo (reunión 54, faster-whisper-large-v3-turbo en
+    192.168.18.33:8001): verbose_json + timestamp_granularities[]=segment
+    devuelve segments con start/end."""
+    if not settings.whisper_url or not settings.whisper_model:
+        raise RuntimeError("WHISPER_URL/WHISPER_MODEL no configurados")
+    base = settings.whisper_url.rstrip("/")
+    if base.endswith("/v1"):
+        base = base[: -len("/v1")]
+    headers = {"Authorization": f"Bearer {settings.whisper_api_key}"} if settings.whisper_api_key else {}
+    data: dict = {"model": settings.whisper_model, "response_format": "verbose_json",
+                  "timestamp_granularities[]": "segment"}
+    if settings.whisper_language and settings.whisper_language != "auto":
+        data["language"] = settings.whisper_language
+    with path.open("rb") as fh:
+        r = httpx.post(f"{base}/v1/audio/transcriptions",
+                       files={"file": (path.name, fh)}, data=data, headers=headers, timeout=300)
+    r.raise_for_status()
+    obj = r.json()
+    segs: list[dict] = []
+    for s in (obj.get("segments") or []):
+        if not isinstance(s, dict):
+            continue
+        text = str(s.get("text") or "").strip()
+        if text:
+            segs.append({"start": float(s.get("start") or 0.0),
+                         "end": float(s.get("end") or 0.0),
+                         "text": text})
+    return segs
+
+
 def _transcribe_tinyasr(path: Path, settings: Settings) -> str:
     cli = Path(settings.tinyasr_cli or "/opt/bender/bin/tinyasr_cli")
     models = Path(settings.tinyasr_models_dir or "/opt/bender/models")

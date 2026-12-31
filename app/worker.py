@@ -2,7 +2,9 @@
 import asyncio
 import json
 import logging
+import os
 import sys
+import time
 from pathlib import Path
 
 from . import db
@@ -459,6 +461,162 @@ async def _capture_participants(page) -> list[str]:
     return [n for n in names if n]
 
 
+# --- Tracker de hablante por DOM (Teams: resaltado del que habla) ----------
+# Teams ilumina/resalta el nombre del participante activo en el tile y en el
+# roster. El navegador del bot renderiza esa UI → leer el resaltado cada ~1.5 s
+# da una línea de tiempo {t (epoch), name} SIN modelos de diarización. Los
+# nombres son los display-names reales de Teams (misma fuente que el roster
+# `calling-roster-attendees`), nunca inventados.
+#
+# SELECTOR: los candidatos de abajo se PRUEBAN en vivo y el que case se loguea
+# (`speaker_detector` con strategy+selector). SPEAKER_SELECTOR (env/override de
+# config, CSV) permite fijar el selector exacto verificado sin tocar código.
+# Si ningún candidato case, `speaker_probe` vuelca (throttled 60 s) las
+# clases/attrs de los elementos que parecen resaltado (speak/active/highlight/
+# selected) para cazar el selector real en la reunión en vivo (PASO 0).
+_SPEAKER_POLL_SECONDS = 1.5
+_SPEAKER_PROBE_SECONDS = 60.0
+_SPEAKER_SELECTORS_DEFAULT = (
+    '[data-tid*="speaking" i]',
+    '[class*="speaking" i]',
+    '[aria-label*="hablando" i]',
+    '[aria-label*="is speaking" i]',
+    '[data-tid="active-speaker"]',
+    '[data-tid*="active-speaker" i]',
+)
+
+# JS de detección: para cada selector candidato (en orden), busca el primero
+# visible y extrae el nombre subiendo por ancestros hasta un tile con nombre
+# (aria-label del tile o [data-tid*=name]). Devuelve {name, strategy, selector}
+# o null. `window.__spk` inyecta la lista de selectores desde Python.
+_SPEAKER_DETECT_JS = """() => {
+    const sels = (window.__spk && window.__spk.length) ? window.__spk : [];
+    const cleanName = (s) => (s || '')
+        .replace(/[,\\u2013\\-—]\\s*(is speaking|speaking|está hablando|hablando|hablano).*$/i, '')
+        .replace(/\\s+/g, ' ').trim();
+    const nameFrom = (el) => {
+        let node = el;
+        for (let i = 0; i < 6 && node; i++) {
+            const lbl = cleanName(node.getAttribute ? node.getAttribute('aria-label') : '');
+            if (lbl && lbl.length > 1 && lbl.length < 60) return lbl;
+            if (node.querySelector) {
+                const nm = node.querySelector('[data-tid*="participant-name" i], [data-tid*="display-name" i], [data-tid*="persona-name" i]');
+                if (nm) {
+                    const t = cleanName((nm.innerText || '').split('\\n')[0]);
+                    if (t && t.length > 1 && t.length < 60) return t;
+                }
+            }
+            node = node.parentElement;
+        }
+        const t = cleanName((el.innerText || '').split('\\n')[0]);
+        return (t && t.length > 1 && t.length < 60) ? t : null;
+    };
+    for (let i = 0; i < sels.length; i++) {
+        let els;
+        try { els = [...document.querySelectorAll(sels[i])]; } catch (e) { continue; }
+        for (const e of els) {
+            if (e.offsetParent === null) continue;
+            const n = nameFrom(e);
+            if (n) return {name: n, strategy: 'selector', selector: sels[i]};
+        }
+    }
+    return null;
+}"""
+
+# JS de sondeo (PASO 0): vuelca fingerprint de elementos que parecen indicador
+# de hablante activo (class/data-tid/aria-label con speak|active|highlight|
+# selected|current) para identificar el selector real en una reunión en vivo.
+_SPEAKER_PROBE_JS = """() => {
+    const out = [];
+    const all = document.querySelectorAll('[class], [data-tid], [aria-label]');
+    for (const el of all) {
+        if (out.length >= 25) break;
+        const cls = (typeof el.className === 'string') ? el.className : '';
+        const tid = el.getAttribute('data-tid') || '';
+        const aria = el.getAttribute('aria-label') || '';
+        const hay = (cls + ' ' + tid + ' ' + aria).toLowerCase();
+        if (!/speak|active|highlight|selected|current|talking/.test(hay)) continue;
+        if (el.offsetParent === null) continue;
+        out.push({
+            tag: el.tagName,
+            cls: cls.slice(0, 120),
+            tid: tid.slice(0, 60),
+            aria: aria.slice(0, 80),
+            txt: (el.innerText || '').trim().split('\\n')[0].slice(0, 40),
+        });
+    }
+    return out;
+}"""
+
+
+def _speaker_selectors() -> list[str]:
+    """Selectores candidatos: override (SPEAKER_SELECTOR, CSV) primero, luego
+    los defaults. El override permite fijar el selector verificado en vivo."""
+    override = (os.getenv("SPEAKER_SELECTOR") or "").strip()
+    sels = [s.strip() for s in override.split(",") if s.strip()] if override else []
+    return sels + list(_SPEAKER_SELECTORS_DEFAULT)
+
+
+async def _detect_active_speaker(page) -> dict | None:
+    """{'name', 'strategy', 'selector'} del hablante activo según el DOM, o None."""
+    sels = _speaker_selectors()
+    await page.evaluate("s => { window.__spk = s; }", sels)
+    try:
+        res = await page.evaluate(_SPEAKER_DETECT_JS)
+    except Exception:
+        return None
+    if isinstance(res, dict) and res.get("name"):
+        return res
+    return None
+
+
+async def _track_speakers(page, data_dir, meeting_id: int) -> None:
+    """Loop de tracking (tarea de fondo): detecta el hablante activo cada
+    ~1.5 s y persiste la línea de tiempo [{t, name}] en meetings.speaker_timeline.
+    Solo lectura de DOM + escrituras SQLite; nunca interfiere con join/salida.
+    Anyade entradas solo en CAMBIO de hablante (turnos), con t=epoch absoluto
+    (alinear con started_at de la reunión + timestamps de Whisper)."""
+    timeline: list[dict] = []
+    last_name = None
+    last_probe = 0.0
+    probed_strategy = None
+    while True:
+        hit = None
+        try:
+            hit = await _detect_active_speaker(page)
+        except Exception:
+            hit = None
+        if hit:
+            if hit.get("strategy") != probed_strategy:
+                probed_strategy = hit.get("strategy")
+                _log("speaker_detector", meeting_id=meeting_id,
+                     strategy=hit.get("strategy"), selector=hit.get("selector"))
+            name = hit["name"]
+            if name != last_name:
+                last_name = name
+                timeline.append({"t": round(time.time(), 1), "name": name})
+                try:
+                    db.update_meeting(data_dir, meeting_id,
+                                      speaker_timeline=json.dumps(timeline, ensure_ascii=False))
+                except Exception:
+                    pass
+                _log("speaker_change", meeting_id=meeting_id, name=name, n=len(timeline))
+        else:
+            last_name = None  # nadie detectado → el próximo turno vuelve a contar
+            # Sondeo PASO 0 (throttled): volcar candidatos de resaltado para
+            # cazar el selector real si los defaults no casan.
+            now = time.time()
+            if now - last_probe >= _SPEAKER_PROBE_SECONDS:
+                last_probe = now
+                try:
+                    probe = await page.evaluate(_SPEAKER_PROBE_JS)
+                except Exception:
+                    probe = None
+                if probe:
+                    _log("speaker_probe", meeting_id=meeting_id, candidates=probe[:15])
+        await asyncio.sleep(_SPEAKER_POLL_SECONDS)
+
+
 # --- Salida cuando el bot se queda solo ------------------------------------
 # _wait_for_end solo termina con marcadores de "llamada finalizada"; si el
 # anfitrión se va y el bot sigue, la llamada no termina sola. Cada
@@ -866,6 +1024,7 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
             window.chrome = window.chrome || {runtime: {}};
         """)
         page = await context.new_page()
+        speaker_task = None
         try:
             _log("permissions", meeting_id=meeting_id, granted=[])
             recorder.start()
@@ -897,6 +1056,10 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
                     _log("participants_captured", meeting_id=meeting_id, n=len(participants), names=participants[:10])
             except Exception:
                 pass
+            # Tracker de hablante por DOM (tarea de fondo, solo lectura):
+            # línea de tiempo {t, name} en meetings.speaker_timeline. Se
+            # cancela al salir (finally) — no interfiere con _wait_for_end.
+            speaker_task = asyncio.create_task(_track_speakers(page, settings.data_dir, meeting_id))
             ended = await _wait_for_end(
                 page,
                 timeout_seconds=settings.max_meeting_minutes * 60,
@@ -907,6 +1070,12 @@ async def join_and_record(meeting_id: int, url: str) -> Path:
             )
             _log("meeting_end_wait", meeting_id=meeting_id, ended=ended)
         finally:
+            try:
+                if speaker_task is not None:
+                    speaker_task.cancel()
+                    await speaker_task
+            except Exception:
+                pass
             try:
                 await context.close()
             except Exception:

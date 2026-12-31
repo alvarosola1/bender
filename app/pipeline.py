@@ -105,6 +105,89 @@ def transcribe_file(path: Path, settings: Settings, *, chunk_seconds: int | None
             except Exception: pass
 
 
+def transcribe_segments_file(path: Path, settings: Settings, *, chunk_seconds: int | None = None) -> list[dict]:
+    """Transcripción CON timestamps por segmento (Whisper verbose_json).
+
+    Trocea igual que ``transcribe_file`` pero conserva los timestamps de cada
+    segmento, desplazados por la duración real de los chunks anteriores, para
+    poder alinear con la línea de tiempo de hablantes del DOM. Devuelve
+    ``[{start, end, text}]`` en segundos relativos al inicio del audio."""
+    cs = chunk_seconds if chunk_seconds is not None else settings.whisper_chunk_seconds
+    tmp = settings.data_dir / "tmp" / f"pipeline-seg-{path.stem}"
+    chunks = split_audio(path, tmp, chunk_seconds=cs)
+    try:
+        out: list[dict] = []
+        offset = 0.0
+        for c in chunks:
+            for s in stt.transcribe_segments(c, settings):
+                out.append({"start": offset + float(s.get("start") or 0.0),
+                            "end": offset + float(s.get("end") or 0.0),
+                            "text": str(s.get("text") or "").strip()})
+            dur = _duration_seconds(c)
+            offset += dur if dur else 0.0
+        return [s for s in out if s["text"]]
+    finally:
+        for c in chunks:
+            try: c.unlink(missing_ok=True)
+            except Exception: pass
+
+
+def _epoch_from_iso(iso: str | None) -> float | None:
+    """'2026-12-31T20:23:39+01:00' → epoch (None si no parsea)."""
+    if not iso:
+        return None
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(iso)).timestamp()
+    except Exception:
+        return None
+
+
+def attribute_segments(segments: list[dict], timeline: list[dict] | None,
+                       started_epoch: float | None, *, tolerance: float = 10.0) -> list[dict]:
+    """Cruza segmentos Whisper (start/end relativos al audio grabado) con la
+    línea de tiempo del DOM (``[{t: epoch, name}]``, t absoluto).
+
+    El hablante de un segmento = la última entrada de la línea de tiempo cuyo
+    t <= midpoint del segmento en tiempo absoluto (+tolerancia: la detección
+    del DOM puede ir con retardo). Sin entrada → speaker None (NUNCA se
+    inventa un hablante). Devuelve ``[{speaker, start, end, text}]``."""
+    segs = segments or []
+    if not timeline or started_epoch is None:
+        return [{"speaker": None, "start": s.get("start"), "end": s.get("end"), "text": s.get("text")} for s in segs]
+    tl = sorted((e for e in timeline if isinstance(e, dict) and e.get("t") is not None and e.get("name")),
+                key=lambda e: float(e["t"]))
+    if not tl:
+        return [{"speaker": None, "start": s.get("start"), "end": s.get("end"), "text": s.get("text")} for s in segs]
+    out = []
+    for s in segs:
+        mid = started_epoch + (float(s.get("start") or 0.0) + float(s.get("end") or 0.0)) / 2.0
+        speaker = None
+        for e in tl:  # tl ordenada: la última que cumpla gana
+            if float(e["t"]) <= mid + tolerance:
+                speaker = str(e["name"])
+        out.append({"speaker": speaker, "start": s.get("start"), "end": s.get("end"), "text": s.get("text")})
+    return out
+
+
+def attributed_transcript_text(attributed: list[dict]) -> str:
+    """"quién dijo qué" en texto: 'NOMBRE: …' por turnos (segmentos consecutivos
+    del mismo hablante fusionados; sin hablante → texto a secas)."""
+    lines: list[str] = []
+    last: str | None = None
+    for a in attributed:
+        text = str(a.get("text") or "").strip()
+        if not text:
+            continue
+        spk = a.get("speaker")
+        if spk and spk == last and lines:
+            lines[-1] += " " + text
+        else:
+            lines.append(f"{spk}: {text}" if spk else text)
+            last = spk
+    return "\n".join(lines)
+
+
 def _repair_json(text: str) -> str:
     """Repara un JSON truncado por max_tokens: cierra la cadena/parentesis
     abiertos y descarta el último elemento incompleto (reunión 35: el acta
@@ -172,16 +255,26 @@ def _validate_summary(obj) -> dict:
             "who_said_what": said, "action_items": items}
 
 
-def summarize(transcript: str, settings: Settings, participants: list[str] | None = None) -> dict:
+def summarize(transcript: str, settings: Settings, participants: list[str] | None = None,
+              attributed: bool = False) -> dict:
     """LLM OpenAI-compatible. Respuesta JSON única, en el idioma de la reunión.
     ``participants``: lista real capturada de la plataforma (el worker abre el
-    panel de gente al entrar) — alimenta el prompt para no inventar asistentes."""
+    panel de gente al entrar) — alimenta el prompt para no inventar asistentes.
+    ``attributed``: la transcripción viene etiquetada 'NOMBRE: …' con el
+    hablante REAL trackeado por DOM → el acta debe atribuir SOLO con esos
+    nombres (who_said_what con datos reales, nunca inventados)."""
     if not settings.llm_base_url or not settings.llm_model or not settings.llm_api_key:
         raise RuntimeError("LLM_BASE_URL/LLM_MODEL/LLM_API_KEY no configurados")
     part_txt = ""
     if participants:
         part_txt = ("\nParticipantes REALES de la reunión (capturados de la plataforma, no los inventes): "
                     + ", ".join(participants) + ".")
+    att_txt = ""
+    if attributed:
+        att_txt = ("\n- who_said_what: la transcripción viene etiquetada como 'NOMBRE: texto' con el hablante REAL "
+                   "detectado por la plataforma. USA EXCLUSIVAMENTE esos nombres como 'speaker' (cópialos tal cual) "
+                   "y resume sus intervenciones. Los segmentos SIN etiqueta no los atribuyas a nadie. "
+                   "No inventes hablantes ni asignes frases a personas que no hayan dicho nada.")
     def _do() -> dict:
         r = httpx.post(f"{settings.llm_base_url}/chat/completions",
                        headers={"Authorization": f"Bearer {settings.llm_api_key}"},
@@ -197,7 +290,8 @@ def summarize(transcript: str, settings: Settings, participants: list[str] | Non
                                      '"action_items": [{"text": string, "assignee": string|null}]}.\n'
                                      "- participants: los asistentes que estuvieron en la reunión (usa la lista real si se da; si no, los que se deduzcan de la transcripción).\n"
                                      "- who_said_what: quién ha dicho qué — cuando la transcripción permita identificar hablantes (nombres mencionados, turnos); si no se puede atribuir con fiabilidad, deja la lista vacía.\n"
-                                     "- No inventes participantes ni decisiones.\n" + part_txt + "\n\n" + transcript)}]},
+                                     + att_txt +
+                                     "- No inventes participantes ni decisiones. No inventes hablantes." + part_txt + "\n\n" + transcript)}]},
                        timeout=120)
         r.raise_for_status()
         content = r.json()["choices"][0]["message"]["content"].strip()
@@ -222,13 +316,33 @@ def process_meeting(meeting_id: int, settings: Settings | None = None) -> dict:
     db.set_job(settings.data_dir, meeting_id, "recorded", increment=True)
     try:
         transcript = row.get("transcript_text") or ""
+        timeline = None
+        try:
+            timeline = json.loads(row["speaker_timeline"]) if row.get("speaker_timeline") else None
+        except Exception:
+            timeline = None
+        attributed = False
         if not transcript:
             db.set_job(settings.data_dir, meeting_id, "transcribing")
             db.update_meeting(settings.data_dir, meeting_id, status="processing", error_message=None)
             audio = Path(row["audio_path"])
             if not audio.exists():
                 raise FileNotFoundError(f"audio no encontrado: {audio}")
-            transcript = transcribe_file(audio, settings)
+            if timeline:
+                # Path de atribución: Whisper verbose_json (timestamps) +
+                # línea de tiempo del DOM → 'NOMBRE: texto'. Si falla, se
+                # degrada al path normal (transcripción sin atribuir).
+                try:
+                    segs = transcribe_segments_file(audio, settings)
+                    started_epoch = _epoch_from_iso(row.get("started_at"))
+                    att = attribute_segments(segs, timeline, started_epoch)
+                    transcript = attributed_transcript_text(att)
+                    attributed = bool(transcript) and any(a.get("speaker") for a in att)
+                except Exception as exc:
+                    print(f"[pipeline] attribution fallback ({exc})", flush=True)
+                    transcript = ""
+            if not transcript:
+                transcript = transcribe_file(audio, settings)
             if not transcript:
                 raise ValueError("transcripción vacía")
             tdir = settings.data_dir / "transcripts"; tdir.mkdir(parents=True, exist_ok=True)
@@ -241,7 +355,11 @@ def process_meeting(meeting_id: int, settings: Settings | None = None) -> dict:
             participants = json.loads(row["participants"]) if row.get("participants") else None
         except Exception:
             participants = None
-        summary = summarize(transcript, settings, participants=participants)
+        if not attributed and timeline:
+            # Transcripción ya existente (reintento del resumen): detectar si
+            # está etiquetada para activar el prompt de atribución.
+            attributed = bool(re.search(r"^.{1,60}: ", transcript, re.M))
+        summary = summarize(transcript, settings, participants=participants, attributed=attributed)
         db.update_meeting(settings.data_dir, meeting_id, title=summary["title"], summary=json.dumps(summary, ensure_ascii=False),
                           status="done", error_message=None)
         db.set_job(settings.data_dir, meeting_id, "done")
